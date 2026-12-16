@@ -253,7 +253,9 @@ function renderHomework(p){
 /* The client's usual equipment is saved with their app; a different pick just for today stays on this device for the day. null = never picked. */
 const eqDayKey = () => "tt-eq-" + today();
 const lsGet = k => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (x){ return null; } };
-const eqUsual = () => demo ? lsGet("tt-eq-usual") : (V.prefs && Array.isArray(V.prefs.equipment) ? V.prefs.equipment : null);
+/* The client's own pick wins; until they pick, what their trainer set for them. */
+const eqTrainer = () => V && Array.isArray(V.homeEquipment) ? V.homeEquipment : null;
+const eqUsual = () => (demo ? lsGet("tt-eq-usual") : (V.prefs && Array.isArray(V.prefs.equipment) ? V.prefs.equipment : null)) || eqTrainer();
 const eqNow = () => lsGet(eqDayKey()) || eqUsual();
 const sameSet = (a, b) => (a || []).slice().sort().join() === (b || []).slice().sort().join();
 function eqPicker(){
@@ -518,6 +520,7 @@ async function load(quiet){
     V = clientProgramView({ client: { name: "Maya Chen", sex: "female", birthYear: new Date().getFullYear() - 34 }, trainerName: "Alex", programs: demoStore.programs.filter(p => p.clientId === demo), exercises: demoStore.exercises, logs: demoStore.logs, measurements: demoStore.measurements, clientWorkouts: demoStore.clientWorkouts || [] });
     try { const E = await import("./engine.js"); globalThis.TallyEngine = E; const { buildDemo } = await import("./demo-data.js"), { demoModel } = await import("./demo-core.js");
       const D = buildDemo(), b = E.clientView(demoModel(D, D.profile, D.clients), demo); if (b) V.sessions = b; } catch (x){}
+    { const h = lsGet("tt-demo-homeeq-" + demo); V.homeEquipment = h ? h.list : ["dumbbells", "bands"]; }
     if (appKey) V.flags = demoStore.flags || (demoStore.flags = []);
     return render();
   }

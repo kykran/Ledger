@@ -3,7 +3,7 @@
  * app.js calls attach(ctx) once and then render()/onClick()/onChange()/onInput() while the Programs tab is open.
  * Data goes through ctx.A.programs (see adapter-hosted.js / programs-demo.js). */
 import { pid, newRow, newSession, newWeek, newProgram, copySession, copyWeek, repeatSession, repeatWeek, setCount,
-  bodyFat4, ageOn, liftHistory, lineChart, LINECHART_CSS, videoEmbed, VIDEO_CSS, grpClass, GROUP_CSS, segments, moveRow, moveBlock, relabel, letterOf, normalizeBlocks, linkUp, splitAt, addToBlocks, parseSetsReps, fmtSetsReps, repsFor, programTodos, parseSetLog, fmtSetLog, timedPlan, sessionForDate, weekZero, weekStartDay, weeksSince, sessionBrief, findSession, parseTrueCoach, truecoachToProgram, topSet, liftDelta, STANDARD_LIFTS, standardLiftHistory, liftKey, autoLiftKey, liftGroups, parsePace, fmtPace, beatsPerMile, cleanRun, RUN_PROGRAM, runRowsOf, allRuns, cleanPlannedRun, cleanDoneRun } from "./programs-core.js";
+  bodyFat4, ageOn, liftHistory, lineChart, LINECHART_CSS, videoEmbed, VIDEO_CSS, grpClass, GROUP_CSS, segments, moveRow, moveBlock, relabel, letterOf, normalizeBlocks, linkUp, splitAt, addToBlocks, parseSetsReps, fmtSetsReps, repsFor, programTodos, parseSetLog, fmtSetLog, timedPlan, sessionForDate, weekZero, weekStartDay, weeksSince, sessionBrief, findSession, parseTrueCoach, truecoachToProgram, topSet, liftDelta, STANDARD_LIFTS, standardLiftHistory, liftKey, autoLiftKey, liftGroups, parsePace, fmtPace, beatsPerMile, cleanRun, RUN_PROGRAM, runRowsOf, allRuns, cleanPlannedRun, cleanDoneRun, EQUIPMENT } from "./programs-core.js";
 import { STARTER_EXERCISES } from "./exercise-seed.js";
 import { accessBlock, accessAct, loadAccess } from "./client-access.js";
 import { createVoice, voiceContext, VOICE_CSS } from "./programs-voice.js";
@@ -272,15 +272,27 @@ function renderClient(){
     ${c.shared ? `<span class="tag">shared by ${esc(c.ownerName || "another trainer")}</span>` : `<button class="btn sm" data-act="pg-share">${C.A.access ? "Client app" : link ? "Client link" : "Share with client"}</button>`}</div>`;
   const first = esc(c.name.split(" ")[0]), wm = c.workoutEmail || "off";
   /* Notes and workout emails fold into one line; open it when you need it. */
+  const heq = Array.isArray(c.homeEquipment) ? c.homeEquipment : null;
   const wmLabel = { off: "off", evening: "evening before", morning: "morning of" }[wm] || wm;
-  const setup = c.shared ? "" : `<details class="card pg-setup" ${PG.setupOpen ? "open" : ""}><summary><span class="pg-sumk">Notes</span><span class="pg-sumv pg-sumnote ${c.programNotes ? "" : "muted"}">${c.programNotes ? esc(c.programNotes.slice(0, 120)) + (c.programNotes.length > 120 ? "…" : "") : "injuries, limitations, goals"}</span>${C.A.programs.emailWorkout ? `<span class="pg-sumk pg-sumx">Emails</span><span class="pg-sumv pg-sumx">${esc(wmLabel)}</span>` : ""}<span class="pg-chev" aria-hidden="true">▾</span></summary>
+  const setup = c.shared ? "" : `<details class="card pg-setup" ${PG.setupOpen ? "open" : ""}><summary><span class="pg-sumk">Notes</span><span class="pg-sumv pg-sumnote ${c.programNotes ? "" : "muted"}">${c.programNotes ? esc(c.programNotes.slice(0, 120)) + (c.programNotes.length > 120 ? "…" : "") : "injuries, limitations, goals"}</span><span class="pg-sumk pg-sumx">Home</span><span class="pg-sumv pg-sumx ${heq ? "" : "muted"}">${heq ? esc(heqLabel(heq)) : "not set"}</span>${C.A.programs.emailWorkout ? `<span class="pg-sumk pg-sumx">Emails</span><span class="pg-sumv pg-sumx">${esc(wmLabel)}</span>` : ""}<span class="pg-chev" aria-hidden="true">▾</span></summary>
     <label class="small muted" for="pg-cnotes">Programming notes · private to you, read by the assistant to flag anything risky. Saved when you click away.</label>
     <textarea id="pg-cnotes" class="pg-in" data-pg="cnotes" rows="3" placeholder="e.g. Left knee meniscus repair 2024, no deep loaded flexion. Lower back flares with heavy hinging. Goal: hike Kilimanjaro in March.">${esc(c.programNotes || "")}</textarea>
+    <div class="pg-heq"><b class="small">🏠 Equipment at home</b> <span class="small muted">Homework, "Make me a workout" and swaps use only this. ${first} can still change it for a day.</span>
+      <div class="pg-heqc">${EQUIPMENT.filter(([k]) => k !== "bodyweight").map(([k, l]) => `<button class="pg-eqchip" data-act="pg-heq" data-k="${k}" aria-pressed="${(heq || []).includes(k)}">${esc(l)}</button>`).join("")}</div>
+      <input class="pg-in" data-pg="heqnote" value="${esc(c.homeEquipmentNote || "")}" placeholder="Details, e.g. dumbbells up to 25 lb, light and medium bands, no bench" aria-label="Details about ${first}'s home equipment"></div>
     ${C.A.programs.emailWorkout ? `<div class="pg-row"><b class="small">✉ Workout emails</b>
       <select class="pg-in" data-pg="wmail" aria-label="When to email ${first} their workout" style="width:auto">${[["off", "Off"], ["evening", "Evening before (7 PM)"], ["morning", "Morning of (6 AM)"]].map(([v, l]) => `<option value="${v}" ${wm === v ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input class="pg-in" data-pg="cemail" type="email" value="${esc(c.email || "")}" placeholder="${first}'s email" aria-label="${first}'s email" style="width:230px"></div>
     <span class="small muted">${wm === "off" ? `Turn on to email ${first} each workout on days they're on your calendar.` : `Sent on days ${first} is on your calendar, as long as that day's workout is written.`}</span>` : ""}</details>`;
   return head + (PG.sub === "progress" ? renderProgress(c) : clientBrief(c, progs) + setup + clientAdded(c) + renderProgram(c, progs));
+}
+
+/* "Dumbbells, Bands" from the client's home equipment keys. */
+const heqLabel = list => EQUIPMENT.filter(([k]) => k !== "bodyweight" && list.includes(k)).map(e => e[1]).join(", ") || "just their body";
+function saveHomeEq(c, list, note){
+  const next = { ...c, homeEquipment: list }; if (note !== undefined) next.homeEquipmentNote = note;
+  if (/[?&]demo/.test(location.search)) try { localStorage.setItem("tt-demo-homeeq-" + c.id, JSON.stringify({ list: next.homeEquipment, note: next.homeEquipmentNote || "" })); } catch (x){}
+  return C.saveClient(next);
 }
 
 /* ---------- program builder ---------- */
@@ -1282,6 +1294,9 @@ async function onClick(el, e){
     case "pg-back": PG.clientId = null; redraw(); break;
     case "pg-resetview": PG.layout = "days"; PG.mode = "record"; PG.calOpen = null; PG.calPlan = false; PG.clip = null; PG.more = null; PG.editRow = null; PG.repeat = null; PG.scrollTo = null; try { localStorage.setItem("tt.pg.layout", "days"); localStorage.setItem("tt.pg.mode", "record"); } catch (x){} redraw(); break;
     case "pg-sub": PG.sub = el.getAttribute("data-v"); redraw(); break;
+    case "pg-heq": { const c = client(PG.clientId); if (!c || c.shared) break; const k = el.getAttribute("data-k"), cur = Array.isArray(c.homeEquipment) ? c.homeEquipment : [];
+      const list = cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k]; PG.setupOpen = true;
+      saveHomeEq(c, list).then(() => redraw()).catch(() => {}); break; }
     case "pg-new": case "pg-newprog": {
       const name = act === "pg-new" ? (valIn("pg-newname").trim() || "Program") : "New program";
       const np = { id: pid("p"), weekStart: profWeekStart(), ...newProgram(PG.clientId, name) };
@@ -1554,6 +1569,7 @@ function onChange(t){
   if (k === "cemail"){ const c = client(PG.clientId), v = t.value.trim();
     if (v && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)){ C.toast("That email doesn't look right"); return true; }
     if (v !== (c.email || "")) C.saveClient({ ...c, email: v }).then(() => C.toast("Email saved")).catch(() => {}); return true; }
+  if (k === "heqnote"){ const c = client(PG.clientId), v = t.value.trim().slice(0, 300); if (c && !c.shared && (c.homeEquipmentNote || "") !== v) saveHomeEq(c, Array.isArray(c.homeEquipment) ? c.homeEquipment : [], v).then(() => C.toast("Saved")).catch(() => {}); return true; }
   if (k === "cnotes"){ const c = client(PG.clientId); if (c && !c.shared && (c.programNotes || "") !== t.value){ C.saveClient({ ...c, programNotes: t.value.trim() }).then(() => C.toast("Notes saved")).catch(() => {}); } return true; }
   if (k === "lift"){ PG.lift = t.value; redraw(); return true; }
   if (k === "lmerge"){ // fold every spelling of the picked lift into the one on screen
@@ -1733,6 +1749,10 @@ body.pg-is-dragging,body.pg-is-dragging *{cursor:grabbing!important;user-select:
 .pg-sumk{font-weight:600;flex:0 0 auto}
 .pg-sumv{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:10px}
 .pg-sumnote{flex:1 1 auto}
+.pg-heq{display:flex;flex-direction:column;gap:6px;margin:4px 0 8px}
+.pg-heqc{display:flex;flex-wrap:wrap;gap:6px}
+.pg-eqchip{padding:6px 12px;border-radius:999px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);font:inherit;font-size:13px;cursor:pointer}
+.pg-eqchip[aria-pressed="true"]{background:var(--pos);border-color:var(--pos);color:var(--bg);font-weight:600}
 .pg-chev{margin-left:auto;color:var(--muted);transition:transform .15s}
 .pg-setup[open] .pg-chev{transform:rotate(180deg)}
 .pg-prog{padding:10px 14px;gap:10px}
