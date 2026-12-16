@@ -747,7 +747,7 @@ const LABEL = { squat: "squat", hinge: "hinge (deadlift)", push: "push (bench an
 /* A homework workout that fits between the client's last session and their next one:
  * accessories for the main lifts in those sessions, the patterns they skip (balance), and single-leg and core stability.
  * last/next: sessions ({name, rows}) or null. library: the trainer's exercises (names are matched so videos show). seed varies the pick. */
-export function suggestWorkout({ last, next, week = [], library = [], seed = 0, equipment = null }){
+export function suggestWorkout({ last, next, week = [], library = [], seed = 0, equipment = null, gym = false }){
   const rowsOf = s => (s && s.rows || []).filter(r => r.name);
   // The rest of the week counts too: patterns it already covers aren't "missing", and its exercises aren't repeated.
   const near = [...rowsOf(last), ...rowsOf(next), ...(week || []).flatMap(rowsOf)];
@@ -770,7 +770,7 @@ export function suggestWorkout({ last, next, week = [], library = [], seed = 0, 
   const focus = primaries.slice(0, 2).map(p => LABEL[p].replace(/ \(.*/, ""));
   const why = `${last ? `Last session: ${last.name}.` : ""}${next ? ` Next: ${next.name}.` : ""} Looking at your whole week, this adds ${focus.length ? `accessories for your ${focus.join(" and ")}` : "whole-body work"}${missing.length ? `, some ${missing.slice(0, 2).map(p => LABEL[p].replace(/ \(.*/, "")).join(" and ")} for balance` : ""}, plus single-leg and core control. About 30 minutes.`.trim();
   // Fit it to the client's equipment: anything they can't do becomes an equivalent (the note stays, the swap isn't flagged).
-  const rows = equipment ? adaptRows(out, equipment, { library, seed }).map(r => { const { swappedFrom, cantDo, ...x } = r; return x; }).filter((r, i, a) => a.findIndex(y => y.name === r.name) === i) : out;
+  const rows = equipment || gym ? adaptRows(out, gym ? GYM : equipment, { library, seed, gym }).map(r => { const { swappedFrom, cantDo, ...x } = r; return x; }).filter((r, i, a) => a.findIndex(y => y.name === r.name) === i) : out;
   return { name: "Balance + accessories", notes: "", rows, why };
 }
 
@@ -806,6 +806,7 @@ const ALTS = [
   ["core", "Single-Leg Balance Reach", [["bodyweight"]], "6 each"],
   ["pull", "TRX Row", [["trx"]], "10-12"], ["push", "TRX Chest Press", [["trx"]], "10"], ["hinge", "TRX Hamstring Curl", [["trx"]], "10"], ["squat", "TRX Squat", [["trx"]], "12"],
   ["core", "Med Ball Slam", [["medball"]], "10"], ["core", "Med Ball Russian Twist", [["medball"]], "10 each"], ["squat", "Med Ball Goblet Squat", [["medball"]], "12"],
+  ["squat", "Dumbbell Reverse Lunge", [["dumbbells"], ["kettlebell"]], "8 each"], ["squat", "Dumbbell Step-Up", [["dumbbells", "box"], ["dumbbells", "bench"]], "8 each"], ["hinge", "Hip Thrust", [["barbell", "bench"], ["dumbbells", "bench"]], "10"],
   ["hinge", "Slider Hamstring Curl", [["sliders"]], "8-10"], ["squat", "Slider Reverse Lunge", [["sliders"]], "8 each"], ["core", "Slider Body Saw", [["sliders"]], "8"], ["core", "Slider Mountain Climber", [["sliders"]], "20"]
 ];
 const ALT_BY = Object.fromEntries(ALTS.map(a => [a[1].toLowerCase(), a]));
@@ -825,18 +826,36 @@ export function needOf(name, libEquip){
   if (/box|step-?up/.test(t)) return [["box"], ["bench"]];
   return [["bodyweight"]];
 }
+/* Gym gear: an exercise that needs one of these is a "gym" exercise; one that doesn't is a home one. */
+const LOADED = new Set(["dumbbells", "kettlebell", "barbell", "gym", "bench"]);
+// The usual gym version of common home exercises; anything else picks a loaded one for the same movement.
+const UPGRADE = { "push-up": "Dumbbell Bench Press", "incline push-up": "Dumbbell Bench Press", "band chest press": "Dumbbell Bench Press", "glute bridge": "Hip Thrust", "single-leg glute bridge": "Hip Thrust",
+  "band row": "Seated Cable Row", "inverted row": "Lat Pulldown", "trx row": "Seated Cable Row", "bodyweight squat": "Goblet Squat", "band squat": "Goblet Squat", "box squat": "Goblet Squat",
+  "reverse lunge": "Dumbbell Reverse Lunge", "split squat": "Bulgarian Split Squat", "step-up": "Dumbbell Step-Up", "band good morning": "Dumbbell RDL", "slider hamstring curl": "Hamstring Curl", "trx hamstring curl": "Hamstring Curl", "pike push-up": "Half-Kneeling Dumbbell Press" };
+export const isLoaded = need => need.every(set => set.some(k => LOADED.has(k)));
+export const GYM = ["dumbbells", "kettlebell", "bands", "bench", "pullup", "box", "barbell", "trx", "medball", "sliders", "gym"];
 export const canDo = (need, eq) => { const have = new Set(["bodyweight", ...(eq || [])]); return need.some(set => set.every(k => have.has(k))); };
 
 /* A homework's rows adjusted to today's equipment. Rows the client can't do get an equivalent for the same movement.
  * vary (a repeat): every row that has another option swaps to it, so the workout isn't the same twice in a row.
  * Each changed row keeps its id and sets, gets the new name and reps, and swappedFrom = the original name. */
-export function adaptRows(rows, eq, { library = [], vary = false, seed = 0 } = {}){
+export function adaptRows(rows, eq, { library = [], vary = false, seed = 0, gym = false } = {}){
   const lib = Object.fromEntries((library || []).filter(e => e && e.name).map(e => [e.name.toLowerCase(), e]));
   const taken = new Set((rows || []).map(r => String(r.name || "").toLowerCase()));
   return (rows || []).map((r, i) => {
-    const e = lib[String(r.name || "").toLowerCase()], ok = canDo(needOf(r.name, e && e.equipment), eq);
-    if (ok && !vary) return r;
+    const e = lib[String(r.name || "").toLowerCase()], need = needOf(r.name, e && e.equipment), ok = canDo(need, eq);
     const pat = patternOf(r.name) || (/carry|balance/i.test(r.name) ? "core" : "");
+    // At the gym, a home-style strength exercise (bodyweight, bands, TRX...) becomes a loaded one for the same movement. Core stays.
+    if (gym && !vary && ok && pat && pat !== "core" && !need.some(set => set.some(k => LOADED.has(k)))){ // can't already take weight
+      const direct = UPGRADE[String(r.name || "").toLowerCase()], d = direct && ALT_BY[direct.toLowerCase()];
+      if (d && canDo(d[2], eq) && !taken.has(direct.toLowerCase())){ taken.add(direct.toLowerCase()); const le = lib[direct.toLowerCase()]; return { ...r, name: le ? le.name : d[1], exId: le ? le.id : null, reps: d[3], weight: "", swappedFrom: r.name }; }
+      const one = n => /split|lunge|step|single|one-arm|each/i.test(n), all = ALTS.filter(a => a[0] === pat && isLoaded(a[2]) && canDo(a[2], eq) && !taken.has(a[1].toLowerCase()) && !/floor/i.test(a[1]));
+      const same = all.filter(a => one(a[1]) === one(r.name)), up = same.length ? same : all; // single-leg stays single-leg
+      if (!up.length) return r;
+      const a = up[(seed + i) % up.length]; taken.add(a[1].toLowerCase()); const le = lib[a[1].toLowerCase()];
+      return { ...r, name: le ? le.name : a[1], exId: le ? le.id : null, reps: a[3], weight: "", swappedFrom: r.name };
+    }
+    if (ok && !vary) return r;
     // Options that use the gear they have come before bodyweight ones, so picking TRX or sliders gets used.
     const gear = a => a[2].some(set => set.some(k => k !== "bodyweight") && canDo([set], eq)) ? 0 : 1;
     const opts = ALTS.filter(a => a[0] === pat && canDo(a[2], eq) && !taken.has(a[1].toLowerCase())).map((a, j) => [a, j]).sort((x, y) => gear(x[0]) - gear(y[0]) || x[1] - y[1]).map(x => x[0]);
@@ -865,20 +884,20 @@ export function readAsk(text){
 
 /* A workout from what the client asked for. Without a clear focus it's the usual "fits around your sessions" one.
  * Uses only the equipment picked; about 7 minutes an exercise. */
-export function askWorkout({ ask = "", last = null, next = null, week = [], library = [], seed = 0, equipment = null }){
-  const A = readAsk(ask), eq = equipment || EQUIPMENT.map(e => e[0]);
+export function askWorkout({ ask = "", last = null, next = null, week = [], library = [], seed = 0, equipment = null, gym = false }){
+  const A = readAsk(ask), eq = gym ? GYM : equipment || EQUIPMENT.map(e => e[0]);
   let w;
-  if (!A.patterns) w = suggestWorkout({ last, next, week, library, seed, equipment });
+  if (!A.patterns) w = suggestWorkout({ last, next, week, library, seed, equipment, gym });
   else {
     const n = Math.max(3, Math.min(8, Math.round((A.minutes || 30) / 7))), lib = Object.fromEntries((library || []).filter(e => e && e.name).map(e => [e.name.toLowerCase(), e]));
     // Skip exercises already in this week's other workouts when there's another option.
     const done = new Set([last, next, ...(week || [])].flatMap(x => (x && x.rows || []).map(r => String(r.name || "").toLowerCase())));
     const taken = new Set(), rows = [], pats = Array.from({ length: n }, (_, i) => i === n - 1 && A.focus !== "Core" ? "core" : A.patterns[i % A.patterns.length]);
-    pats.forEach((pat, i) => { const all = ALTS.filter(a => a[0] === pat && canDo(a[2], eq) && !taken.has(a[1].toLowerCase())), fresh = all.filter(a => !done.has(a[1].toLowerCase())), opts = fresh.length ? fresh : all; if (!opts.length) return;
+    pats.forEach((pat, i) => { const all = ALTS.filter(a => a[0] === pat && canDo(a[2], eq) && !taken.has(a[1].toLowerCase())), fresh = all.filter(a => !done.has(a[1].toLowerCase())), pool = fresh.length ? fresh : all, heavy = gym && pat !== "core" ? pool.filter(a => isLoaded(a[2])) : [], opts = heavy.length ? heavy : pool; if (!opts.length) return;
       const a = opts[(seed + Math.floor(i / A.patterns.length)) % opts.length]; taken.add(a[1].toLowerCase()); const e = lib[a[1].toLowerCase()];
       rows.push({ id: pid("r"), name: e ? e.name : a[1], exId: e ? e.id : null, group: "", sets: "3", reps: a[3], weight: "", note: "" }); });
     rows.forEach((r, i) => { r.group = String.fromCharCode(65 + Math.floor(i / 2)) + (i % 2 + 1); });
-    w = { name: A.focus, notes: "", rows, why: `${A.focus}, about ${A.minutes || 30} minutes, with what you have. Do the A pair back to back, rest a minute, then the next pair.` };
+    w = { name: A.focus, notes: "", rows, why: `${A.focus}, about ${A.minutes || 30} minutes, ${gym ? "at the gym" : "with what you have"}. Do the A pair back to back, rest a minute, then the next pair.` };
   }
   if (A.hurt) w.why = (w.why || "") + ` Since your ${A.hurt === "sore" ? "body is sore" : A.hurt + " is bothering you"}, go lighter, skip anything that hurts, and tell your trainer.`;
   return w;
