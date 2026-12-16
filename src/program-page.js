@@ -3,7 +3,7 @@
  * Two ways in: the program link (/p/<token>), or the client app (/c/<key>), where the client signs in once with a 4-digit code
  * and can tap any session date to flag it for the trainer. ?demo=maya&app shows the client app on sample data (any code works). */
 import { sessionCards, sessionsLine } from "./sessions-view.js";
-import { clientProgramView, sessionForDate, askWorkout, swapOptions, SWAP_REASONS, adaptRows, EQUIPMENT, findSession, weekZero, setCount, lineChart, LINECHART_CSS, videoEmbed, VIDEO_CSS, grpClass, GROUP_CSS, repsFor, timedPlan, fmtPace, beatsPerMile, parsePace } from "./programs-core.js";
+import { clientProgramView, sessionForDate, askWorkout, swapOptions, SWAP_REASONS, adaptRows, EQUIPMENT, GYM, findSession, weekZero, setCount, lineChart, LINECHART_CSS, videoEmbed, VIDEO_CSS, grpClass, GROUP_CSS, repsFor, timedPlan, fmtPace, beatsPerMile, parsePace } from "./programs-core.js";
 
 const $m = document.getElementById("m");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -172,7 +172,7 @@ async function suggest(){
   const A = st.add, p = V.programs[Math.min(st.prog, V.programs.length - 1)], { last, next } = around(p, A.date);
   A.busy = true; A.err = ""; st.swap = null; render();
   try {
-    const j = await post({ action: "suggest", program_id: p.id, on_date: A.date, last_id: last && last.id, next_id: next && next.id, seed: A.seed, equipment: eqNow() || undefined, ask: A.ask || undefined, week: weekContext(p, A.date) });
+    const j = await post({ action: "suggest", program_id: p.id, on_date: A.date, last_id: last && last.id, next_id: next && next.id, seed: A.seed, equipment: eqEff() || undefined, gym: atGym() || undefined, ask: A.ask || undefined, week: weekContext(p, A.date) });
     if (!j.workout) throw new Error(j.message || "Couldn't come up with one. Try again.");
     A.workout = j.workout; A.last = last && last.name; A.next = next && next.name;
   } catch (x){ A.err = x.message; }
@@ -213,7 +213,7 @@ function swapPanel(r){
 async function fetchSwaps(row, others){
   const S = st.swap, p = V.programs[Math.min(st.prog, V.programs.length - 1)];
   S.busy = true; S.err = ""; S.options = null; render();
-  try { const j = await post({ action: "swap", program_id: p.id, name: row.name, sets: row.sets, reps: row.reps, reason: S.reason, note: S.note || undefined, equipment: eqNow() || undefined, others });
+  try { const j = await post({ action: "swap", program_id: p.id, name: row.name, sets: row.sets, reps: row.reps, reason: S.reason, note: S.note || undefined, equipment: eqEff() || undefined, others });
     if (!Array.isArray(j.options)) throw new Error(j.message || "Couldn't find a swap. Try again.");
     if (st.swap === S) S.options = j.options; }
   catch (x){ S.err = x.message; }
@@ -226,10 +226,17 @@ function swapTarget(){
   const p = V.programs[Math.min(st.prog, V.programs.length - 1)], f = findSession(p, S.w), rows = f ? rowsFor(p, f.session) : [];
   return { row: rows.find(r => r.id === S.r), others: rows.map(r => r.name) };
 }
+/* Home or gym, picked for today on this device. At the gym every piece of equipment counts and home-style exercises get a gym version. */
+const placeKey = () => "tt-place-" + today();
+const atGym = () => lsGet(placeKey()) === "gym";
+const eqEff = () => atGym() ? GYM : eqNow();
+const placeSeg = () => `<div class="place" role="group" aria-label="Where are you working out?">${[["home", "🏠 At home"], ["gym", "🏋️ At the gym"]].map(([k, l]) => `<button class="chip" data-act="place" data-k="${k}" aria-pressed="${(k === "gym") === atGym()}">${l}</button>`).join("")}</div>`;
+const gymNote = () => `<div class="eq-h"><span class="small muted">Using what a gym has. Home exercises switch to their gym version.</span></div>`;
 function eqLine(){
-  if (!eqUsual() || st.eqOpen) return eqPicker();
+  if (atGym()) return placeSeg() + gymNote();
+  if (!eqUsual() || st.eqOpen) return placeSeg() + eqPicker(true);
   const cur = eqNow() || [], names = EQUIPMENT.filter(([k]) => cur.includes(k) && k !== "bodyweight").map(e => e[1]);
-  return `<div class="eq-h"><span class="small"><b>Equipment:</b> ${esc(names.join(", ") || "just my body")}</span><button class="linkbtn small" data-act="eqopen">Change</button></div>`;
+  return placeSeg() + `<div class="eq-h"><span class="small"><b>Equipment:</b> ${esc(names.join(", ") || "just my body")}</span><button class="linkbtn small" data-act="eqopen">Change</button></div>`;
 }
 
 const fmtR = (a, b) => a.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " – " + b.toLocaleDateString("en-US", a.getMonth() === b.getMonth() ? { day: "numeric" } : { month: "short", day: "numeric" });
@@ -258,9 +265,10 @@ const eqTrainer = () => V && Array.isArray(V.homeEquipment) ? V.homeEquipment : 
 const eqUsual = () => (demo ? lsGet("tt-eq-usual") : (V.prefs && Array.isArray(V.prefs.equipment) ? V.prefs.equipment : null)) || eqTrainer();
 const eqNow = () => lsGet(eqDayKey()) || eqUsual();
 const sameSet = (a, b) => (a || []).slice().sort().join() === (b || []).slice().sort().join();
-function eqPicker(){
+function eqPicker(inLine){
+  if (!inLine && atGym()) return `<div class="eq">${placeSeg()}${gymNote()}</div>`;
   const cur = eqNow() || [], usual = eqUsual(), today_ = lsGet(eqDayKey());
-  return `<div class="eq"><div class="eq-h"><b>Equipment you have today</b>${usual && today_ && !sameSet(today_, usual) ? `<button class="linkbtn small" data-act="equsual">Make this my usual</button>` : usual ? `<span class="muted small">Saved</span>` : `<span class="muted small">Pick once, we'll remember</span>`}</div>
+  return `<div class="eq">${inLine ? "" : placeSeg()}<div class="eq-h"><b>Equipment you have today</b>${usual && today_ && !sameSet(today_, usual) ? `<button class="linkbtn small" data-act="equsual">Make this my usual</button>` : usual ? `<span class="muted small">Saved</span>` : `<span class="muted small">Pick once, we'll remember</span>`}</div>
     <div class="eq-c">${EQUIPMENT.filter(([k]) => k !== "bodyweight").map(([k, l]) => `<button class="chip" data-act="eq" data-k="${k}" aria-pressed="${cur.includes(k)}">${esc(l)}</button>`).join("")}</div></div>`;
 }
 async function setEquipment(list, usual){
@@ -270,9 +278,9 @@ async function setEquipment(list, usual){
 }
 /* A homework's rows for today: swapped to equivalents for the equipment picked, and varied on a repeat. */
 function rowsFor(p, s){
-  const eq = eqNow(); if (!s.homework || st.doing !== s.id || st.plain) return s.rows;
+  const gym = atGym(), eq = eqEff(); if (!s.homework || st.doing !== s.id || st.plain) return s.rows;
   const lib = Object.entries(V.exercises || {}).map(([id, e]) => ({ id, ...e })), times = new Set(Object.values(logsFor(p.id, s.id)).map(l => l.date)).size;
-  const rows = !eq && !st.vary ? s.rows : adaptRows(s.rows, eq || EQUIPMENT.map(e => e[0]), { library: lib, vary: st.vary, seed: times });
+  const rows = !eq && !st.vary ? s.rows : adaptRows(s.rows, eq || EQUIPMENT.map(e => e[0]), { library: lib, vary: st.vary, seed: times, gym });
   // Swaps the client picked by hand win.
   const mine = st.swaps[s.id] || {};
   return rows.map(r => mine[r.id] ? { ...r, ...mine[r.id], weight: "", swappedFrom: r.swappedFrom || s.rows.find(x => x.id === r.id).name } : r);
@@ -442,6 +450,8 @@ document.addEventListener("click", async e => {
     render(); const c = document.getElementById("s-" + sid); if (c) c.scrollIntoView({ block: "start", behavior: "smooth" }); }
   else if (a === "eq"){ const k = el.getAttribute("data-k"), cur = (eqNow() || []).slice(), i = cur.indexOf(k); if (i >= 0) cur.splice(i, 1); else cur.push(k);
     await setEquipment(cur); if (st.add){ st.add.workout = null; suggest(); } else render(); }
+  else if (a === "place"){ try { localStorage.setItem(placeKey(), JSON.stringify(el.getAttribute("data-k"))); } catch (x){} st.eqOpen = false;
+    if (st.add){ st.add.workout = null; suggest(); } else render(); }
   else if (a === "equsual"){ await setEquipment(eqNow() || [], true); toast("Saved as your usual"); render(); }
   else if (a === "vary"){ st.vary = !st.vary; render(); }
   else if (a === "plain"){ st.plain = !st.plain; render(); }
@@ -535,7 +545,7 @@ async function load(quiet){
 function demoPost(b){
   if (b.action === "suggest"){ const p = demoStore.programs.find(x => x.id === b.program_id), f = id => { const x = id && findSession(p, id); return x ? x.session : null; };
     const cws = demoStore.clientWorkouts || [], g = id => f(id) || ((cws.find(w => w.id === id) || {}).data) || null;
-    return { workout: askWorkout({ ask: b.ask, last: f(b.last_id), next: f(b.next_id), week: (b.week || []).map(x => g(x.id)).filter(Boolean), library: demoStore.exercises, seed: b.seed || 0, equipment: b.equipment }), by: "planner" }; }
+    return { workout: askWorkout({ ask: b.ask, last: f(b.last_id), next: f(b.next_id), week: (b.week || []).map(x => g(x.id)).filter(Boolean), library: demoStore.exercises, seed: b.seed || 0, gym: !!b.gym, equipment: b.equipment }), by: "planner" }; }
   if (b.action === "swap") return { options: swapOptions(b.name, { equipment: b.equipment, library: demoStore.exercises, exclude: b.others, reason: b.reason }), by: "planner" };
   if (b.action === "addWorkout"){ const id = "cw" + Date.now(); (demoStore.clientWorkouts = demoStore.clientWorkouts || []).push({ id, program_id: b.program_id, on_date: b.on_date, data: JSON.parse(JSON.stringify(b.workout)) }); return { ok: true, id }; }
   if (b.action === "runAdd" || b.action === "runLog"){ const L = demoStore.clientWorkouts = demoStore.clientWorkouts || [];

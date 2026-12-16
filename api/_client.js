@@ -194,7 +194,8 @@ async function suggestFor(uid, cid, b){
   const { data: cws } = cwIds.length ? await admin.from("client_workouts").select("id,data").eq("user_id", uid).eq("client_id", cid).in("id", cwIds) : { data: [] };
   const cwBy = Object.fromEntries((cws || []).map(w => [w.id, w.data]));
   const week = items.filter(x => x && x.kind).map(x => ({ on: /^\d{4}-\d{2}-\d{2}$/.test(String(x.on || "")) ? x.on : null, kind: String(x.kind), done: !!x.done, s: x.kind === "added" ? cwBy[String(x.id || "")] || null : find(x.id) }));
-  const base = askWorkout({ ask, last, next, week: week.map(x => x.s).filter(Boolean), library, seed, equipment });
+  const gym = b.gym === true;
+  const base = askWorkout({ ask, last, next, week: week.map(x => x.s).filter(Boolean), library, seed, equipment, gym });
   if (!process.env.ANTHROPIC_API_KEY || b.noAi) return { workout: base, by: "planner" };
   try {
     const notes = (cl && cl.data && cl.data.programNotes) || "none";
@@ -212,7 +213,7 @@ ${week.length ? week.map(x => `  ${x.on || "any day"} ${{ trainer: "Session with
 Trainer's notes on this client (injuries, limits, goals): ${notes}
 Their heaviest recent sets (weight x reps): ${await recentBests(uid, cid)}
 Exercise library (use these exact names when they fit): ${library.map(e => e.name).join(", ")}
-Equipment they have today: ${eqText(equipment, cdata)}. Use only this.
+${gym ? "They're at a gym today with full equipment (barbells, dumbbells, machines, cables). Use gym exercises, not home ones." : `They're at home. Equipment they have today: ${eqText(equipment, cdata)}. Use only this.`}
 ${ask ? "" : "Keep it about 30 minutes. "}Call homework_workout.`;
     const out = await askClaude(prompt, tool, 2500);
     if (!out || !Array.isArray(out.rows) || !out.rows.length) return { workout: base, by: "planner" };
