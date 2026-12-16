@@ -192,7 +192,7 @@ export default async function handler(req, res){
     let task;
     if (action === "create"){
       const br = b.brief || {};
-      task = `Draft a new program.\nWeeks: ${Math.min(12, Math.max(1, +br.weeks || 4))}\nIn-studio sessions per week: ${Math.min(6, Math.max(1, +br.daysPerWeek || 2))}\nHomework sessions per week: ${Math.min(4, Math.max(0, +br.homework || 0))}\nGoal: ${br.goal || "general strength and fitness"}\nEquipment: ${br.equipment || "full gym"}\nOther: ${br.notes || "none"}\nProgress sensibly week to week. Week labels like "Week 1".`;
+      task = `Draft a new program.\nWeeks: ${Math.min(12, Math.max(1, +br.weeks || 4))}\nIn-studio sessions per week: ${Math.min(6, Math.max(1, +br.daysPerWeek || 2))}\nHomework sessions per week: ${Math.min(4, Math.max(0, +br.homework || 0))}\nGoal: ${br.goal || "general strength and fitness"}\nEquipment: ${br.equipment || "full gym"}\n${Array.isArray(c.homeEquipment) ? `Homework is done at home with only: bodyweight${c.homeEquipment.length ? ", " + c.homeEquipment.join(", ") : ""}${c.homeEquipmentNote ? " (" + String(c.homeEquipmentNote).slice(0, 300) + ")" : ""}. Use nothing else in homework sessions.\n` : ""}Other: ${br.notes || "none"}\nProgress sensibly week to week. Week labels like "Week 1".`;
     } else if (action === "critique"){
       task = `Critique this program as a senior coach reviewing a colleague's work. Check balance of movement patterns, volume per muscle, exercise order, progression across weeks, fit with the client's goals and notes, and anything risky.\n\nPROGRAM "${p.name}":\n${(p.weeks || []).map(fmtWeek).join("\n\n")}`;
     } else {

@@ -47,6 +47,8 @@ export async function programView(uid, cid){
   }
   const v = clientProgramView({ client: cl.data.data || {}, trainerName: prof.data && prof.data.data && prof.data.data.trainerName, liftMerges: prof.data && prof.data.data && prof.data.data.liftMerges, programs, exercises, logs: logs.data, measurements: meas.data, videoUrls, clientWorkouts: cw.data || [] });
   // Sessions left / this month, from the calendar. The page still works if this fails.
+  const c0 = cl.data.data || {};
+  v.homeEquipment = Array.isArray(c0.homeEquipment) ? c0.homeEquipment : null;
   try { const model = await modelFor(uid), b = model && clientView(model.M, cid); if (b){ b.timeZone = model.profile.timeZone || process.env.TZ; v.sessions = b; } } catch (e){}
   return v;
 }
@@ -160,7 +162,9 @@ async function askClaude(prompt, tool, maxTokens){
 const CLIENT_SYSTEM = `You help a personal training client between sessions with their trainer. You write workouts they do on their own and swap exercises they can't do.
 Talk to the client in plain, friendly words, no jargon. Be conservative: never program anything the trainer's notes make risky, and when the client says something hurts, pick gentler options, tell them to stop if it hurts, and to tell their trainer. Never diagnose.
 Use the trainer's exercise names when they fit. Always answer by calling the tool provided, exactly once.`;
-const eqText = eq => eq ? ["bodyweight", ...eq].join(", ") : "bodyweight and light dumbbells";
+const eqText = (eq, c) => (eq ? ["bodyweight", ...eq].join(", ") : "bodyweight and light dumbbells") + (c && c.homeEquipmentNote ? `. Trainer's note on their home setup: ${String(c.homeEquipmentNote).slice(0, 300)}` : "");
+/* What the client picked today, else what their trainer set for them, else nothing picked. */
+const eqFor = (b, c) => Array.isArray(b.equipment) ? b.equipment.map(String).slice(0, 15) : (c && Array.isArray(c.homeEquipment) ? c.homeEquipment.map(String).slice(0, 15) : null);
 const cleanAsk = t => String(t || "").replace(/\s+/g, " ").trim().slice(0, 300);
 
 /* The client's heaviest recent set per exercise, so Claude can suggest loads. */
@@ -184,7 +188,7 @@ async function suggestFor(uid, cid, b){
   const library = (exs || []).map(r => ({ id: r.id, ...r.data }));
   const find = id => { const f = id && findSession(pr.data, String(id)); return f ? f.session : null; };
   const last = find(b.last_id), next = find(b.next_id), seed = Math.max(0, Math.min(20, +b.seed || 0)), ask = cleanAsk(b.ask);
-  const equipment = Array.isArray(b.equipment) ? b.equipment.map(String).slice(0, 12) : null;
+  const cdata = (cl && cl.data) || {}, equipment = eqFor(b, cdata);
   // The client's week: each item {id, on, kind: trainer|homework|added, done}, looked up here so only their own workouts are read.
   const items = (Array.isArray(b.week) ? b.week : []).slice(0, 16), cwIds = items.filter(x => x && x.kind === "added").map(x => String(x.id || "")).filter(Boolean);
   const { data: cws } = cwIds.length ? await admin.from("client_workouts").select("id,data").eq("user_id", uid).eq("client_id", cid).in("id", cwIds) : { data: [] };
@@ -208,7 +212,7 @@ ${week.length ? week.map(x => `  ${x.on || "any day"} ${{ trainer: "Session with
 Trainer's notes on this client (injuries, limits, goals): ${notes}
 Their heaviest recent sets (weight x reps): ${await recentBests(uid, cid)}
 Exercise library (use these exact names when they fit): ${library.map(e => e.name).join(", ")}
-Equipment they have today: ${eqText(equipment)}. Use only this.
+Equipment they have today: ${eqText(equipment, cdata)}. Use only this.
 ${ask ? "" : "Keep it about 30 minutes. "}Call homework_workout.`;
     const out = await askClaude(prompt, tool, 2500);
     if (!out || !Array.isArray(out.rows) || !out.rows.length) return { workout: base, by: "planner" };
@@ -229,7 +233,7 @@ async function swapFor(uid, cid, b){
   if (!pr || pr.client_id !== cid) return { message: "That program isn't available." };
   const library = (exs || []).map(r => ({ id: r.id, ...r.data })), name = str(b.name, 80);
   const reason = SWAP_REASONS.some(r => r[0] === b.reason) ? b.reason : "dislike", note = cleanAsk(b.note);
-  const equipment = Array.isArray(b.equipment) ? b.equipment.map(String).slice(0, 12) : null, others = (Array.isArray(b.others) ? b.others : []).slice(0, 15).map(x => str(x, 80));
+  const cdata = (cl && cl.data) || {}, equipment = eqFor(b, cdata), others = (Array.isArray(b.others) ? b.others : []).slice(0, 15).map(x => str(x, 80));
   const base = swapOptions(name, { equipment, library, exclude: others, reason, seed: +b.seed || 0 });
   if (!process.env.ANTHROPIC_API_KEY || b.noAi) return { options: base, by: "planner" };
   try {
@@ -239,7 +243,7 @@ async function swapFor(uid, cid, b){
     const why = { equipment: "They don't have the equipment for it.", busy: "The machine or station is taken.", hurts: "It hurts or doesn't feel right.", dislike: "They want something different." }[reason];
     const prompt = `The client needs a swap for "${name}" (${str(b.sets, 8) || "3"} sets x ${str(b.reps, 20) || "?"}).
 Why: ${why}${note ? ` In their words: "${note}"` : ""}
-Equipment they have: ${eqText(equipment)}${reason === "busy" ? " (not that machine)" : ""}. Use only this.
+Equipment they have: ${eqText(equipment, cdata)}${reason === "busy" ? " (not that machine)" : ""}. Use only this.
 Already in this workout, don't repeat: ${others.join(", ") || "nothing else"}
 Trainer's notes on this client (injuries, limits, goals): ${notes}
 Exercise library (use these exact names when they fit): ${library.map(e => e.name).join(", ")}

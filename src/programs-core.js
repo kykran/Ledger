@@ -786,7 +786,7 @@ export function withClientWorkouts(p, cws){
 }
 
 /* ---------- equipment the client has at home, and swapping to equivalents ---------- */
-export const EQUIPMENT = [["bodyweight", "Just my body"], ["dumbbells", "Dumbbells"], ["kettlebell", "Kettlebell"], ["bands", "Bands"], ["bench", "Bench"], ["pullup", "Pull-up bar"], ["box", "Box or step"], ["barbell", "Barbell"], ["gym", "Gym machines"]];
+export const EQUIPMENT = [["bodyweight", "Just my body"], ["dumbbells", "Dumbbells"], ["kettlebell", "Kettlebell"], ["bands", "Bands"], ["bench", "Bench"], ["pullup", "Pull-up bar"], ["box", "Box or step"], ["barbell", "Barbell"], ["trx", "TRX straps"], ["medball", "Medicine ball"], ["sliders", "Sliders"], ["gym", "Gym machines"]];
 // Equivalents by movement. need: any one of these sets of equipment is enough.
 const ALTS = [
   ["squat", "Goblet Squat", [["dumbbells"], ["kettlebell"]], "10"], ["squat", "Bodyweight Squat", [["bodyweight"]], "15"], ["squat", "Reverse Lunge", [["bodyweight"]], "8 each"],
@@ -803,7 +803,10 @@ const ALTS = [
   ["pull", "Face Pull", [["gym"], ["bands"]], "15"], ["pull", "Lat Pulldown", [["gym"]], "10"], ["pull", "Seated Cable Row", [["gym"]], "10-12"], ["pull", "Chest-Supported Row", [["dumbbells", "bench"]], "10"],
   ["core", "Dead Bug", [["bodyweight"]], "8 each"], ["core", "Side Plank", [["bodyweight"]], "20-30s each"], ["core", "Plank", [["bodyweight"]], "30-45s"], ["core", "Bird Dog", [["bodyweight"]], "8 each"],
   ["core", "Pallof Press", [["bands"], ["gym"]], "10 each"], ["core", "Suitcase Carry", [["dumbbells"], ["kettlebell"]], "30 yd each"], ["core", "Farmer Carry", [["dumbbells"], ["kettlebell"]], "40 yd"],
-  ["core", "Single-Leg Balance Reach", [["bodyweight"]], "6 each"]
+  ["core", "Single-Leg Balance Reach", [["bodyweight"]], "6 each"],
+  ["pull", "TRX Row", [["trx"]], "10-12"], ["push", "TRX Chest Press", [["trx"]], "10"], ["hinge", "TRX Hamstring Curl", [["trx"]], "10"], ["squat", "TRX Squat", [["trx"]], "12"],
+  ["core", "Med Ball Slam", [["medball"]], "10"], ["core", "Med Ball Russian Twist", [["medball"]], "10 each"], ["squat", "Med Ball Goblet Squat", [["medball"]], "12"],
+  ["hinge", "Slider Hamstring Curl", [["sliders"]], "8-10"], ["squat", "Slider Reverse Lunge", [["sliders"]], "8 each"], ["core", "Slider Body Saw", [["sliders"]], "8"], ["core", "Slider Mountain Climber", [["sliders"]], "20"]
 ];
 const ALT_BY = Object.fromEntries(ALTS.map(a => [a[1].toLowerCase(), a]));
 /* What an exercise needs, from the list above, else the trainer's library (equipment field), else its name. */
@@ -812,6 +815,9 @@ export function needOf(name, libEquip){
   const t = (String(libEquip || "") + " " + String(name || "")).toLowerCase();
   if (/barbell|trap bar|back squat|front squat|deadlift(?!.*(dumbbell|kettlebell))/.test(t)) return [["barbell"]];
   if (/cable|machine|pulldown|leg press|leg extension|smith/.test(t)) return [["gym"]];
+  if (/\btrx\b|suspension/.test(t)) return [["trx"]];
+  if (/med(icine)? ?ball|wall ball|ball slam/.test(t)) return [["medball"]];
+  if (/slider/.test(t)) return [["sliders"]];
   if (/kettlebell|swing/.test(t)) return [["kettlebell"]];
   if (/dumbbell|\bdb\b|goblet/.test(t)) return [["dumbbells"], ["kettlebell"]];
   if (/band/.test(t)) return [["bands"]];
@@ -831,9 +837,11 @@ export function adaptRows(rows, eq, { library = [], vary = false, seed = 0 } = {
     const e = lib[String(r.name || "").toLowerCase()], ok = canDo(needOf(r.name, e && e.equipment), eq);
     if (ok && !vary) return r;
     const pat = patternOf(r.name) || (/carry|balance/i.test(r.name) ? "core" : "");
-    const opts = ALTS.filter(a => a[0] === pat && canDo(a[2], eq) && !taken.has(a[1].toLowerCase()));
+    // Options that use the gear they have come before bodyweight ones, so picking TRX or sliders gets used.
+    const gear = a => a[2].some(set => set.some(k => k !== "bodyweight") && canDo([set], eq)) ? 0 : 1;
+    const opts = ALTS.filter(a => a[0] === pat && canDo(a[2], eq) && !taken.has(a[1].toLowerCase())).map((a, j) => [a, j]).sort((x, y) => gear(x[0]) - gear(y[0]) || x[1] - y[1]).map(x => x[0]);
     if (!opts.length) return ok ? r : { ...r, cantDo: true };
-    const a = opts[(i + seed) % opts.length]; taken.add(a[1].toLowerCase());
+    const a = opts[(vary ? i + seed : seed) % opts.length]; taken.add(a[1].toLowerCase());
     const le = lib[a[1].toLowerCase()];
     return { ...r, name: le ? le.name : a[1], exId: le ? le.id : null, reps: a[3], weight: "", swappedFrom: r.name };
   });
