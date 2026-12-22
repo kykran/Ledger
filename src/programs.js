@@ -681,7 +681,7 @@ function boardHead(p, si, s, dates, cKey, rep){
       ${hwSwitch(si, s)}
       ${PG.confirm === cKey ? `<button class="btn sm danger" data-act="pg-delsess" data-s="${si}">Delete workout?</button>` : `<button class="btn sm ghost" data-act="pg-confirm" data-k="${cKey}">Delete</button>`}</div>` : "";
   return `<div class="pg-mhead"><button class="pg-sgrip" data-drag="sess" data-s="${si}" title="Drag to another day (or focus and use ← →)" aria-label="Move ${esc(s.name)} to another day. Drag, or use the left and right arrow keys">⠿</button><input class="pg-in pg-sname" data-pg="sess" data-s="${si}" data-f="name" value="${esc(s.name)}" aria-label="Workout name">${day}
-    <button class="btn sm ghost pg-cpy ${PG.clip && PG.clip.type === "session" && PG.clip.from === s.id ? "on" : ""}" data-act="pg-copysess" data-s="${si}" title="Copy, then paste on any day" aria-label="Copy ${esc(s.name)}">⧉</button><button class="btn sm ghost pg-dots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${open}" aria-label="Tools for ${esc(s.name)}">${panel?.lines?"Tools":"⋯"}</button></div>${s.homework ? `<span class="tag pg-hwtag">${s.wasSession ? "canceled · homework" : "homework"}</span>` : ""}${menu}`;
+    <button class="btn sm ghost pg-cpy ${PG.clip && PG.clip.type === "session" && PG.clip.from === s.id ? "on" : ""}" data-act="pg-copysess" data-s="${si}" title="Copy, then paste on any day" aria-label="Copy ${esc(s.name)}">⧉</button><button class="btn sm ghost pg-dots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${open}" aria-label="Tools for ${esc(s.name)}">⋯</button></div>${s.homework ? `<span class="tag pg-hwtag">${s.wasSession ? "canceled · homework" : "homework"}</span>` : ""}${menu}`;
 }
 
 /* ---------- quick add ---------- */
