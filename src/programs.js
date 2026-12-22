@@ -1,3 +1,4 @@
+import { coach } from "./coach.js";
 /* Trainer Tally · Programs (trainer side).
  * Exercise library, per-client programs (weeks > sessions > rows), set logging, measurements and progress charts.
  * app.js calls attach(ctx) once and then render()/onClick()/onChange()/onInput() while the Programs tab is open.
@@ -109,13 +110,15 @@ async function shareBack(){
     }
   }
 }
+const historyReady = new Set();
 async function loadClient(id){
+  historyReady.delete(id);
   try {
     const sc = client(id);
-    if (sc && sc.shared){ const all = []; for (const p of progsOf(sc)) all.push(...await C.A.programs.programLogs(sc.ownerId, p.id)); PG.logs[id] = all; PG.meas[id] = []; return redraw(); }
+    if (sc && sc.shared){ const all = []; for (const p of progsOf(sc)) all.push(...await C.A.programs.programLogs(sc.ownerId, p.id)); historyReady.add(id); PG.logs[id] = all; PG.meas[id] = []; return redraw(); }
     const twins = sc ? progsOf(sc).filter(p => p.shared) : [];
     const [logs, meas, ...theirs] = await Promise.all([C.A.programs.logs(id), C.A.programs.measurements(id), ...twins.map(p => C.A.programs.programLogs(p.ownerId, p.id))]);
-    PG.logs[id] = [...logs, ...theirs.flat()]; PG.meas[id] = meas;
+    historyReady.add(id); PG.logs[id] = [...logs, ...theirs.flat()]; PG.meas[id] = meas;
     if (C.A.programs.clientWorkouts) PG.cw[id] = await C.A.programs.clientWorkouts(id).catch(() => []);
   } catch (e){ C.toast("Couldn't load this client's logs"); PG.logs[id] = PG.logs[id] || []; PG.meas[id] = PG.meas[id] || []; }
   if (C.A.programs.link) C.A.programs.link.get(id).then(l => { PG.link[id] = l || false; if (PG.clientId === id) redraw(); }).catch(() => {});
@@ -196,36 +199,88 @@ function renderPage(){
 }
 
 /* When each client trains next, from the calendar (the trainer's own clients only). */
-function nextOf(c){ const M = C.getModel && C.getModel(); const st = M && M.stats && M.stats[c.id]; return st && st.next ? st.next : null; }
+// The model can stay open across several appointments. Compare calendar
+// timestamps to the current clock instead of using the sync-time "next".
+function rosterSlot(c,now){
+  const stats=C.getModel?.()?.stats?.[c.id];
+  let live=null, next=null;
+  for(const list of [stats?.past,stats?.future])for(const x of list||[]){
+    if(x.billable===false || !(x.date instanceof Date))continue;
+    if(x.date>now){if(!next||x.date<next)next=x.date;}
+    else if(x.endsAt>now&&(!live||x.endsAt>live.endsAt))live=x;
+  }
+  return {c,live,next};
+}
+function nextOf(c){const slot=rosterSlot(c,new Date());return slot.live?.date||slot.next;}
+let rosterClock;
+function scheduleRoster(list,now){
+  clearTimeout(rosterClock);
+  const midnight=new Date(now);midnight.setHours(24,0,0,0);
+  let boundary=+midnight;
+  for(const x of list)boundary=Math.min(boundary,+(x.live?.endsAt||midnight),+(x.next||midnight));
+  rosterClock=setTimeout(()=>{if(document.querySelector('#main .pg-roster')&&!PG.clientId)redraw();},Math.max(50,boundary-Date.now()+40));
+}
 function whenLabel(d){
   const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(":00", "");
-  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), n = (day(d) - day(new Date())) / 86400000;
+  const day = x => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()), n = (day(d) - day(new Date())) / 86400000;
   return n === 0 ? "Today " + t : n === 1 ? "Tomorrow " + t : d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + ", " + t;
 }
 function weekIndexFor(p, d){ if (!p || !p.startDate) return 0; return Math.max(0, Math.min((p.weeks || []).length - 1, weeksSince(weekZero(p), d))); }
+let rosterQuery = "";
+const searchText = c => [c.name, ...progsOf(c).filter(p => p.status !== "archived").map(p => p.name)].join(" ").toLowerCase();
+const resultText = (q,count) => !q ? "" : count ? count + (count === 1 ? " match" : " matches") : "No matches. Try a different name.";
+function filterRoster(value){
+  rosterQuery = value;
+  const q = value.trim().toLowerCase();
+  let count = 0;
+  for (const row of document.querySelectorAll(".pg-clist [data-search], .pg-shared [data-search]")){
+    row.hidden = !row.dataset.search.includes(q) || (!q && row.hasAttribute("data-featured"));
+    if (!row.hidden) count++;
+  }
+  const shared = document.querySelector(".pg-shared");
+  if (shared) shared.hidden = !shared.querySelector("[data-search]:not([hidden])");
+  const roster=document.querySelector(".pg-roster");
+  if(roster)roster.hidden=!q && !roster.querySelector("tbody tr:not([hidden])") && !!roster.querySelector("tbody");
+  const msg = document.getElementById("pg-results");
+  if (msg) msg.textContent = resultText(q,count);
+  document.querySelectorAll(".pg-roster-tasks").forEach(el => el.hidden = !!q);
+}
 function renderClientList(){
   const progOf = id => (PG.progs || []).filter(p => p.clientId === id && p.status !== "archived");
-  const list = (C.S.allClients || C.S.clients).filter(c => c.active !== false).map(c => ({ c, next: nextOf(c) }))
-    .sort((a, b) => (a.next && b.next ? a.next - b.next : a.next ? -1 : b.next ? 1 : 0) || a.c.name.localeCompare(b.c.name));
-  const loading = C.modelLoading && C.modelLoading();
-  const up = list.find(x => x.next);
-  let hero = "";
-  if (up){
-    const p = progOf(up.c.id)[0], wi = p ? weekIndexFor(p, up.next) : 0, w = p && p.weeks[wi];
-    const ready = w && (w.sessions || []).some(s => !s.homework && (s.rows || []).some(r => r.name));
-    hero = `<section class="card pg-next"><div class="card-h"><div class="who">${C.avatar(up.c)}<div><h3>Next up · ${esc(whenLabel(up.next))}</h3><b style="font-size:18px">${esc(up.c.name)}</b>
-        <div class="small muted">${p ? `${esc(p.name)} · ${esc(w ? w.label : "")}${ready ? "" : " · nothing written for this week yet"}` : "No program yet"}</div></div></div>
-      <button class="btn primary" data-act="pg-open" data-id="${esc(up.c.id)}" data-week="${wi}">${p ? "Open program" : "Start program"}</button></div>${renderBrief(up.c, p, up.next)}</section>`;
-  }
-  return hero + renderTodos() + `<section class="card"><div class="card-h"><h2>Client programs</h2><span class="small muted">${loading ? "Reading your calendar…" : "next session first"}</span></div>
+  const now=new Date();
+  const list=(C.S.allClients||C.S.clients).filter(c=>c.active!==false).map(c=>rosterSlot(c,now))
+    .sort((a,b)=>(a.next&&b.next?a.next-b.next:a.next?-1:b.next?1:0)||a.c.name.localeCompare(b.c.name));
+  scheduleRoster(list,now);
+  const loading=C.modelLoading?.();
+  const highlights=list.filter(x=>x.live).sort((a,b)=>a.live.date-b.live.date);
+  const up=list.find(x=>!x.live&&x.next);
+  if(up)highlights.push(up);
+  const featured=new Set(highlights.map(x=>x.c.id));
+  const clock=d=>d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+  const hero=highlights.map(({c,live,next})=>{
+    const start=live?.date||next, p=progOf(c.id)[0],wi=p?weekIndexFor(p,start):0,w=p?.weeks[wi];
+    const label=live?`<span class="pg-live-label">Live</span> · ${esc(clock(start))} – ${esc(clock(live.endsAt))}`:"Next up · "+esc(whenLabel(start));
+    const brief=renderBrief(c,p,start);
+    return `<section class="card pg-next ${live?'pg-live':''}"><div class="card-h"><div class="who">${C.avatar(c)}<div><h3>${label}</h3>
+      <b style="font-size:18px">${esc(c.name)}</b>
+      <div class="small muted">${p?esc([p.name,w?.label].filter(Boolean).join(" · ")):"No program yet"}</div></div></div>
+      <button class="btn primary" data-act="pg-open" data-id="${esc(c.id)}" data-week="${wi}">${p?(live?"Open session":"Open program"):"Start program"}</button></div>
+      ${brief.includes("pg-bf-rows")?`<details class="pg-slot-brief"><summary>Session brief</summary>${brief}</details>`:brief}</section>`;
+  }).join("");
+  const q = rosterQuery.trim().toLowerCase();
+  const shared = sharedClients();
+  const count = [...list.map(x => x.c), ...shared].filter(c => searchText(c).includes(q)).length;
+  return (list.length || shared.length ? `<label class="pg-find"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" data-pg="roster" value="${esc(rosterQuery)}" aria-label="Find a client or program" placeholder="Find a client or program" autocomplete="off"></label>` : "") +
+  `<div class="pg-roster-tasks" ${q ? "hidden" : ""}>${hero}</div><section class="card pg-roster" ${!q&&list.length&&list.length===featured.size?"hidden":""}><div class="card-h"><h2>Client programs</h2><span class="small muted">${loading ? "Reading your calendar…" : "next session first"}</span></div>
+    <div class="pg-results small" id="pg-results" role="status">${resultText(q,count)}</div>
     ${list.length ? `<div class="tablewrap"><table class="pg-clist"><thead><tr><th>Client</th><th>Next session</th><th>Program</th><th class="num">Weeks</th><th></th></tr></thead><tbody>
     ${list.map(({ c, next }) => { const ps = progOf(c.id), p = ps[0];
-      return `<tr><td><div class="who">${C.avatar(c)}<a href="#" class="n" data-act="pg-open" data-id="${esc(c.id)}"${next && p ? ` data-week="${weekIndexFor(p, next)}"` : ""}>${esc(c.name)}</a></div></td>
+      return `<tr ${featured.has(c.id)?"data-featured":""} data-search="${esc(searchText(c))}" ${searchText(c).includes(q)&&(q||!featured.has(c.id)) ? "" : "hidden"}><td><div class="who">${C.avatar(c)}<a href="#" class="n" data-act="pg-open" data-id="${esc(c.id)}"${next && p ? ` data-week="${weekIndexFor(p, next)}"` : ""}>${esc(c.name)}</a></div></td>
         <td class="small">${next ? esc(whenLabel(next)) : `<span class="muted">–</span>`}</td>
         <td>${p ? esc(p.name) + (ps.length > 1 ? ` <span class="small muted">+${ps.length - 1}</span>` : "") : `<span class="muted small">None yet</span>`}</td>
         <td class="num">${p ? (p.weeks || []).length : "–"}</td>
-        <td><div class="rowacts"><button class="btn sm ${p ? "" : "primary"}" data-act="pg-open" data-id="${esc(c.id)}"${next && p ? ` data-week="${weekIndexFor(p, next)}"` : ""}>${p ? "Open" : "Start program"}</button></div></td></tr>`; }).join("")}
-    </tbody></table></div>` : `<div class="empty">Add clients first, then build their programs here.</div>`}</section>` + renderShared();
+        <td><div class="rowacts"><button class="btn sm ${p ? "primary" : ""}" data-act="pg-open" data-id="${esc(c.id)}"${next && p ? ` data-week="${weekIndexFor(p, next)}"` : ""}>${p ? "Open" : "Start program"}</button></div></td></tr>`; }).join("")}
+    </tbody></table></div>` : `<div class="empty">Add clients first, then build their programs here.</div>`}</section>` + renderShared() + `<div class="pg-roster-tasks" ${q?"hidden":""}>${renderTodos()}</div>`;
 }
 /* The pre-session brief: last numbers, whether to go up, and anything to watch for. On the Next up card and atop each client. */
 function briefOf(c, p, when){
@@ -258,8 +313,9 @@ function clientBrief(c, progs){
 }
 function renderShared(){
   const cs = sharedClients(); if (!cs.length) return "";
-  return `<section class="card"><div class="card-h"><h2>Shared with you</h2><span class="small muted">one client's program, shared by another trainer</span></div>
-    <div class="list">${cs.map(c => { const p = progsOf(c)[0]; return `<div><span class="who">${C.avatar(c)}<span><a href="#" data-act="pg-open" data-id="${esc(c.id)}" style="font-weight:600;color:var(--ink);text-decoration:none">${esc(c.name)}</a> <span class="small muted">· ${esc(p ? p.name : "")}${c.ownerName ? " · from " + esc(c.ownerName) : ""}</span></span></span><button class="btn sm" data-act="pg-open" data-id="${esc(c.id)}">Open</button></div>`; }).join("")}</div></section>`;
+  const q = rosterQuery.trim().toLowerCase();
+  return `<section class="card pg-shared" ${cs.some(c => searchText(c).includes(q)) ? "" : "hidden"}><div class="card-h"><h2>Shared with you</h2><span class="small muted">one client's program, shared by another trainer</span></div>
+    <div class="list">${cs.map(c => { const p = progsOf(c)[0]; return `<div data-search="${esc(searchText(c))}" ${searchText(c).includes(q) ? "" : "hidden"}><span class="who">${C.avatar(c)}<span><a href="#" data-act="pg-open" data-id="${esc(c.id)}" style="font-weight:600;color:var(--ink);text-decoration:none">${esc(c.name)}</a> <span class="small muted">· ${esc(p ? p.name : "")}${c.ownerName ? " · from " + esc(c.ownerName) : ""}</span></span></span><button class="btn sm" data-act="pg-open" data-id="${esc(c.id)}">Open</button></div>`; }).join("")}</div></section>`;
 }
 
 function renderClient(){
@@ -558,12 +614,20 @@ function ensureInLibrary(rows){
   }
   if (fresh.length){ PG.lib.push(...fresh); C.A.programs.saveExercises(fresh).catch(() => {}); }
 }
+function sessionCoach(p,s,si){
+  const id=PG.clientId;
+  return coach({PG,esc,lk,recOf,saveSoon,redraw,toast:C.toast,adapter:C.A.programs,planText,
+    valid:()=>PG.clientId===id && P()===p && p.weeks.some(w=>w.sessions?.includes(s)),
+    complete:historyReady.has(id),hasDraft:s.rows.some(r=>r.name&&drafts.has(s.id+"|"+r.id))},p,s,si);
+}
 function renderSession(p, wi, si, s, dates){
   const board = !!dates;
   const lib = libById();
   const rep = PG.repeat && !PG.repeat.week && PG.repeat.s === si;
   const segStart = {}; for (const g of segments(s.rows || [])) if (g.L) segStart[g.start] = g.L;
-  const rows = (s.rows || []).map((r, ri) => {
+  const recS = recording(s);
+  const panel=recS && written(s) ? sessionCoach(p,s,si) : null;
+  const rows = panel && !panel.lines ? "" : (s.rows || []).map((r, ri) => {
     const ex = r.exId && lib[r.exId]; const hasVid = ex && (ex.videoUrl || ex.videoPath);
     const f = (k, ph, w) => `<input class="pg-in" data-pg="row" data-s="${si}" data-r="${ri}" data-f="${k}" value="${esc(r[k])}" placeholder="${ph}" ${w ? `style="width:${w}"` : ""} aria-label="${ph}">`;
     const recOn = recording(s);
@@ -579,19 +643,19 @@ function renderSession(p, wi, si, s, dates){
       <td>${sum}<button class="btn sm ghost" data-act="pg-delrow" data-s="${si}" data-r="${ri}" aria-label="Remove row">✕</button></td>${dates && done.n ? (() => { const t = topSet((PG.logs[PG.clientId] || []).filter(l => l.session_id === s.id && l.row_id === r.id && l.done)); return `<td class="pg-logged"><span class="pg-loggedtxt">✓ ${done.n} set${done.n === 1 ? "" : "s"}${t ? ` · top ${t.weight != null ? t.weight + "×" : ""}${t.reps ?? "?"}${secsU(t)}${t.weight == null && !t.timed ? " bw" : ""}` : ""}</span>${deltaBadge(dl)}</td>`; })() : ""}</tr>${recOn && r.name ? recordRows(p, s, si, r, ri) : ""}`;
   }).join("");
   const cKey = "delsess" + si;
-  const recS = recording(s);
   if (!board && MODE === "record" && !written(s)) return `<section class="card pg-sess pg-sess-empty" id="pg-s-${esc(s.id)}"><div class="pg-row"><b>${esc(s.name)}</b><span class="small muted">Nothing written yet</span><button class="btn sm" data-act="pg-editsess" data-s="${si}" style="margin-left:auto">✎ Write it in Plan</button></div></section>`;
-  return `<section class="card pg-sess ${s.homework ? "hw" : ""} ${recS ? "rec" : ""} ${board ? "pg-mini" : ""}" id="pg-s-${esc(s.id)}" data-si="${si}">
+  return `<section class="card pg-sess ${panel?.lines?"pg-type":""} ${s.homework ? "hw" : ""} ${recS ? "rec" : ""} ${board ? "pg-mini" : ""}" id="pg-s-${esc(s.id)}" data-si="${si}">
     ${board ? boardHead(p, si, s, dates, cKey, rep) : `<div class="card-h"><div class="pg-row" style="flex:1"><input class="pg-in pg-sname" data-pg="sess" data-s="${si}" data-f="name" value="${esc(s.name)}" aria-label="Session name">
-      <label class="check small pg-planonly"><input type="checkbox" data-pg="sess" data-s="${si}" data-f="homework" ${s.homework ? "checked" : ""}> Homework <span class="muted">(client can log)</span></label>${recS ? `<button class="btn sm ghost pg-dots pg-recdots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${PG.more === s.id}" aria-label="More for ${esc(s.name)}">⋯</button>` : ""}</div>
-      <div class="pg-acts ${recS ? "pg-recacts" : ""} ${recS && PG.more === s.id ? "open" : ""}">${hwSwitch(si, s)}${recS ? `<button class="btn sm" data-act="pg-editsess" data-s="${si}" title="Switch to Plan to rewrite this workout">✎ Edit workout</button>` : ""}${C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}${!p.shared && C.A.programs.emailWorkout ? `<button class="btn sm" data-act="pg-mail" data-s="${si}" title="Email this workout to the client now">✉ Email</button>` : ""}<button class="btn sm" data-act="pg-copysess" data-s="${si}">⧉ Copy</button>
+      <label class="check small pg-planonly"><input type="checkbox" data-pg="sess" data-s="${si}" data-f="homework" ${s.homework ? "checked" : ""}> Homework <span class="muted">(client can log)</span></label>${recS ? `<button class="btn sm ghost pg-dots pg-recdots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${PG.more === s.id}" aria-label="Tools for ${esc(s.name)}">${panel?.lines?"Tools":"⋯"}</button>` : ""}</div>
+      <div class="pg-acts ${recS ? "pg-recacts" : ""} ${recS && PG.more === s.id ? "open" : ""}">${panel?.lines?`${panel.tools()}<label class="small">Date <input type="date" aria-label="Workout date" class="pg-in" data-pg="recdate" data-s="${si}" value="${esc(recOf(s).date)}"></label>${micButton(si,s)}`:""}${hwSwitch(si, s)}${recS ? `<button class="btn sm" data-act="pg-editsess" data-s="${si}" title="Switch to Plan to rewrite this workout">✎ Edit workout</button>` : ""}${C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}${!p.shared && C.A.programs.emailWorkout ? `<button class="btn sm" data-act="pg-mail" data-s="${si}" title="Email this workout to the client now">✉ Email</button>` : ""}<button class="btn sm" data-act="pg-copysess" data-s="${si}">⧉ Copy</button>
         ${rep ? "" : `<button class="btn sm pg-planonly" data-act="pg-repeat" data-s="${si}">Repeat…</button>`}
         <button class="btn sm ghost pg-planonly" data-act="pg-up" data-s="${si}" aria-label="Move up" ${si ? "" : "disabled"}>↑</button>
         ${PG.confirm === cKey ? `<button class="btn sm danger" data-act="pg-delsess" data-s="${si}">Delete?</button>` : `<button class="btn sm ghost pg-planonly" data-act="pg-confirm" data-k="${cKey}">Delete</button>`}</div></div>`}
     ${rep ? `<div class="pg-acts" style="justify-content:flex-start">${repeatForm()}</div>` : ""}
-    ${recS ? recordBar(s, si) : ""}
+    ${recS ? recordBar(s, si, panel?.lines) : ""}
+    ${panel ? panel.html() : ""}
     ${(s.rows || []).length ? "" : `<div class="pg-emptyhint small muted">No exercises yet. Start typing below.</div>`}
-    <div class="tablewrap" ${(s.rows || []).length ? "" : "hidden"}><table class="pg-rows"><thead><tr><th></th><th>Block</th><th>Exercise</th><th title="Type 3x8, 3x8,8,6, 4x8-10, 3x30s or 3x8 each">Sets × Reps</th><th>Weight</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${panel && !panel.lines ? "" : `<div class="tablewrap" ${(s.rows || []).length ? "" : "hidden"}><table class="pg-rows"><thead><tr><th></th><th>Block</th><th>Exercise</th><th title="Type 3x8, 3x8,8,6, 4x8-10, 3x30s or 3x8 each">Sets × Reps</th><th>Weight</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`}
     <div class="pg-qa"><div class="pg-qa-box"><input class="pg-in pg-qa-in" data-pg="qa" data-s="${si}" placeholder="${board ? "+ Add exercise" : "+ Add exercise: type to search your library"}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="pg-qa-list-${wi}-${si}" aria-label="Add exercise"><div class="pg-qa-list" id="pg-qa-list-${wi}-${si}" role="listbox" hidden></div></div>
       <button class="btn sm pg-ss ${PG.ss[s.id] ? "on" : ""}" data-act="pg-ss" data-s="${si}" aria-pressed="${!!PG.ss[s.id]}" title="When on, each exercise you add joins the last block as a superset" aria-label="Superset mode">${LINK_SVG}${board ? "" : " Superset"}</button></div>
     <div class="small muted pg-qa-hint">Enter adds it as its own block. Shift+Enter, or turn on Superset, to link it with the block above. Click the chain on any row to link or unlink.</div>
@@ -617,7 +681,7 @@ function boardHead(p, si, s, dates, cKey, rep){
       ${hwSwitch(si, s)}
       ${PG.confirm === cKey ? `<button class="btn sm danger" data-act="pg-delsess" data-s="${si}">Delete workout?</button>` : `<button class="btn sm ghost" data-act="pg-confirm" data-k="${cKey}">Delete</button>`}</div>` : "";
   return `<div class="pg-mhead"><button class="pg-sgrip" data-drag="sess" data-s="${si}" title="Drag to another day (or focus and use ← →)" aria-label="Move ${esc(s.name)} to another day. Drag, or use the left and right arrow keys">⠿</button><input class="pg-in pg-sname" data-pg="sess" data-s="${si}" data-f="name" value="${esc(s.name)}" aria-label="Workout name">${day}
-    <button class="btn sm ghost pg-cpy ${PG.clip && PG.clip.type === "session" && PG.clip.from === s.id ? "on" : ""}" data-act="pg-copysess" data-s="${si}" title="Copy, then paste on any day" aria-label="Copy ${esc(s.name)}">⧉</button><button class="btn sm ghost pg-dots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${open}" aria-label="More for ${esc(s.name)}">⋯</button></div>${s.homework ? `<span class="tag pg-hwtag">${s.wasSession ? "canceled · homework" : "homework"}</span>` : ""}${menu}`;
+    <button class="btn sm ghost pg-cpy ${PG.clip && PG.clip.type === "session" && PG.clip.from === s.id ? "on" : ""}" data-act="pg-copysess" data-s="${si}" title="Copy, then paste on any day" aria-label="Copy ${esc(s.name)}">⧉</button><button class="btn sm ghost pg-dots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${open}" aria-label="Tools for ${esc(s.name)}">${panel?.lines?"Tools":"⋯"}</button></div>${s.homework ? `<span class="tag pg-hwtag">${s.wasSession ? "canceled · homework" : "homework"}</span>` : ""}${menu}`;
 }
 
 /* ---------- quick add ---------- */
@@ -671,10 +735,17 @@ function onBuilderKey(e){
   }
   if (k === "logline" && e.key === "Enter"){
     e.preventDefault();
-    const all = [...document.querySelectorAll('#main input[data-pg="logline"]')], i = all.indexOf(t), next = all[i + 1];
-    commitLine(+t.getAttribute("data-s"), +t.getAttribute("data-r"), t.value);
-    if (next){ const sel = `input[data-pg="logline"][data-s="${next.getAttribute("data-s")}"][data-r="${next.getAttribute("data-r")}"]`; next.focus(); redraw(); const n2 = document.querySelector("#main " + sel); if (n2) n2.focus(); }
-    else { t.blur(); redraw(); }
+    if(e.isComposing)return;
+    const all = [...t.closest('.pg-sess').querySelectorAll('input[data-pg="logline"]')], i = all.indexOf(t), next = all[i + 1];
+    if (commitLine(+t.getAttribute("data-s"), +t.getAttribute("data-r"), t.value) === false){ redraw(); return; }
+    if(next){
+      next.focus({preventScroll:true});redraw();
+      const field=document.activeElement;
+      if(field?.matches('.pg-login')){
+        field.setSelectionRange(field.value.length,field.value.length);
+        field.scrollIntoView({block:'center'});
+      }
+    }else{ t.blur(); redraw(); }
     return;
   }
   // Enter moves along the row: sets, reps, weight, note, then back to the add box.
@@ -737,17 +808,31 @@ function histList(r, times){
   const same = nameKey(r.name);
   return `<ol class="pg-hist">${times.map(t => `<li><span class="pg-hday">${esc(fmtDay(t.day))}</span><span>${esc(t.text)}${t.name && nameKey(t.name) !== same ? ` <span class="muted">(${esc(t.name)})</span>` : ""}</span></li>`).join("")}</ol>`;
 }
-function recordBar(s, si){
-  const R = recOf(s); let done = 0, total = 0;
-  for (const r of s.rows || []){ if (!r.name) continue; const d = setsDone(s, r); done += d.n; total += Math.max(setCount(r), d.total, (R.extra[r.id] || 0)); }
-  return `<div class="pg-recbar"><label class="small">Date <input type="date" class="pg-in" data-pg="recdate" data-s="${si}" value="${esc(R.date)}" style="width:auto"></label>
-    <span class="small muted" id="pg-recstat-${esc(s.id)}">${done}/${total} sets</span>${micButton(si, s)}${saveButton(s, si)}</div>${voiceCard(s)}`;
+function sessionProgress(s){
+  let done = 0, total = 0, next = -1;
+  (s.rows || []).forEach((r,i) => {
+    if (!r.name) return;
+    const d = setsDone(s,r), target = Math.max(1, setCount(r) || 0, d.n);
+    done += d.n; total += target;
+    if (next < 0 && (d.n < target || drafts.has(s.id + "|" + r.id))) next = i;
+  });
+  return {done,total,next};
+}
+function recordBar(s, si, typing){
+  const R = recOf(s), {done,total,next} = sessionProgress(s);
+  return `<div class="pg-recbar">
+    <div class="pg-track"><button class="pg-person" data-act="pg-back" title="All clients">‹ ${esc(client(PG.clientId)?.name)}</button>
+      <span id="pg-recstat-${esc(s.id)}" role="status">${done}/${total} sets</span>
+      <button class="pg-jump" data-act="pg-jump" data-s="${si}" ${next < 0 ? "disabled" : ""}>${next < 0 ? "✓ Done" : "Next set ↓"}</button>
+      </div>
+    ${typing?"":`<label class="small"><input type="date" aria-label="Workout date" class="pg-in" data-pg="recdate" data-s="${si}" value="${esc(R.date)}"></label>
+    ${micButton(si, s)}`}${saveButton(s, si)}</div>${voiceCard(s)}`;
 }
 /* A real Save button: every set is already saved as you go, but this sends the whole workout again and says so. */
 function saveButton(s, si){
   const at = (PG.savedAt || {})[s.id], busy = PG.saving === s.id;
   const t = at ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  return `<button class="btn sm ${at && !busy ? "pg-saved" : "primary"} pg-savebtn" data-act="pg-savewk" data-s="${si}" ${busy ? "disabled" : ""} title="Save every set in this workout">${busy ? "Saving…" : at ? `✓ Saved ${esc(t)}` : "Save"}</button>`;
+  return `<button class="btn sm ${at && !busy ? "pg-saved" : "primary"} pg-savebtn" data-act="pg-savewk" data-s="${si}" ${busy ? "disabled" : ""} title="${at && !busy ? "Saved " + esc(t) : "Save every set in this workout"}">${busy ? "Saving…" : at ? `✓ Saved<span class="pg-save-time">${esc(t)}</span>` : "Save"}</button>`;
 }
 /* ---------- voice logging ---------- */
 function micButton(si, s){
@@ -766,7 +851,7 @@ function voiceCard(s){
     <div class="actions"><button class="btn sm" data-act="pg-voice-x">Discard</button>${items ? `<button class="btn sm primary" data-act="pg-voice-save">Save ${R.sets.length} set${R.sets.length === 1 ? "" : "s"}</button>` : ""}</div></div>`;
 }
 /* One line per exercise while recording, weight x reps: "215x5 215x5 225x4" (or "3x5@215", "8 8 6"). Enter saves and moves on. */
-const planOf = r => ({ weight: r.weight, reps: k => repsFor(r, k), timed: timedPlan(r) });
+const planOf = r => ({ weightFirst:true, weight: r.weight, reps: k => repsFor(r, k), timed: timedPlan(r) });
 const secsU = l => l && l.timed ? "s" : "";
 /* The plan in words, so it can't be mistaken for the weight x reps you type: "4 sets of 5 @ 215". */
 const planText = r => { const sets = String(r.sets || "").trim(), reps = String(r.reps || "").replace(/^\s*[x×]\s*/i, "").trim();
@@ -781,10 +866,18 @@ function planLine(r){
 function loggedSets(s, r){
   return (PG.logs[PG.clientId] || []).filter(l => l.session_id === s.id && l.row_id === r.id && l.done).sort((a, b) => a.set_no - b.set_no).map(l => ({ reps: l.reps == null ? null : +l.reps, weight: l.weight == null ? null : +l.weight, ...(l.timed ? { timed: true } : {}) }));
 }
-const prevText = list => list.length ? `→ ${list.length} set${list.length === 1 ? "" : "s"}: ${list.map(x => x.weight != null ? `${x.weight} × ${x.reps ?? "?"}${secsU(x)}` : x.timed ? `${x.reps ?? "?"}s` : `${x.reps ?? "?"} bw`).join(", ")}` : "";
+function typedPreview(value,r){
+  if(!value.trim())return "";
+  if(/[x×*@]\s*$/i.test(value))return "Finish this set to save it.";
+  const list=parseSetLog(value,planOf(r));
+  if(!list.length)return "Try 215x3 or 30s.";
+  const last=list.at(-1), unit=last.timed?"sec":last.reps===1?"rep":"reps";
+  return list.length+" set"+(list.length===1?"":"s")+" · "+(list.length>1?"Last set ":"")+(last.weight!=null?last.weight+" lb × ":last.timed?"":"BW × ")+last.reps+" "+unit;
+}
 function recordRows(p, s, si, r, ri){
   const times = recentTimes(r.name, s.id), last = times[0] ? fmtDay(times[0].day) + ": " + times[0].text : "", open = PG.histRow === r.id;
   const have = loggedSets(s, r), plan = planText(r), typed = planLine(r);
+  const invalid = drafts.has(s.id + "|" + r.id);
   const ed = PG.editRow === r.id;
   const head = `<button class="pg-logname" data-act="pg-edrow" data-s="${si}" data-r="${ri}" aria-expanded="${ed}" title="Edit this exercise"><span class="gchip">${esc(r.group || "·")}</span><b>${esc(r.name)}</b><span class="small muted">${esc(plan || "no sets written")}</span><span class="pg-pen" aria-hidden="true">✎</span></button>`;
   const f = (k, ph, extra = "") => `<label><span class="small muted">${ph}</span><input class="pg-in" data-pg="row" data-s="${si}" data-r="${ri}" data-f="${k}" value="${esc(k === "sr" ? fmtSetsReps(r) : r[k])}" placeholder="${k === "sr" ? "3x8" : ""}" ${extra}></label>`;
@@ -793,16 +886,20 @@ function recordRows(p, s, si, r, ri){
   const grip = p.shared ? "" : `<button class="pg-grip pg-rgrip" data-drag="row" data-s="${si}" data-r="${ri}" title="Drag to move this exercise" aria-label="Move ${esc(r.name || "exercise")}. Drag, or use arrow keys">⠿</button>`;
   const pop = times.length > 1 && !open && !ed ? `<div class="pg-hpop" aria-hidden="true"><div class="small muted">Last ${times.length} times</div>${histList(r, times)}</div>` : "";
   return `<tr class="pg-recrow ${grpClass(r.group)}"><td colspan="2"></td><td colspan="6"><div class="pg-rhead">${grip}${head}${pop}</div>${editor}<div class="pg-logline">
-      <input class="pg-in pg-login ${have.length ? "on" : ""}" data-pg="logline" data-s="${si}" data-r="${ri}" value="${esc(shownLine(s, r, have))}" placeholder="${esc(!have.length && recOf(s).date < today() && sessLogged(s) ? "not logged" : typed || (timedPlan(r) ? "30s 30s 30s" : "135x8 135x8 145x6"))}" aria-label="${esc(r.name)} sets done, weight x reps, e.g. 215x5 215x5 225x4" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">
-      ${have.length ? `<span class="pg-logok" aria-label="${have.length} sets logged">✓ ${have.length}</span>${deltaBadge(deltaFor(s, r))}` : plan ? `<button class="btn sm" data-act="pg-asplanned" data-s="${si}" data-r="${ri}" title="Log every set as written: ${esc(plan)}">✓ As planned</button>` : ""}
-    </div>${times.length > 1
+      <input class="pg-in pg-login ${have.length ? "on" : ""}" aria-invalid="${invalid}" data-pg="logline" data-s="${si}" data-r="${ri}" value="${esc(shownLine(s, r, have))}" placeholder="${esc(!have.length && recOf(s).date < today() && sessLogged(s) ? "not logged" : typed || (timedPlan(r) ? "30s" : "135x8 145x6"))}" aria-label="${esc(r.name)} sets done, weight x reps, e.g. 215x5 215x5 225x4" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">
+      ${have.length ? `<span class="pg-logok" aria-label="${have.length} sets logged">✓ ${have.length}</span>${deltaBadge(deltaFor(s, r))}` : typed && !invalid ? `<button class="btn sm" data-act="pg-asplanned" data-s="${si}" data-r="${ri}" title="Log every set as written: ${esc(plan)}">As planned</button>` : ""}
+    </div><div class="pg-typed-preview small" role="status"></div>${invalid ? '<div class="pg-invalid small" role="alert">Entry not saved. Try 135x8 or 30s.</div>' : ""}${times.length > 1
       ? `<button class="small muted pg-logprev pg-lastbtn" data-act="pg-hist" data-rid="${esc(r.id)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} the last ${times.length} times"><span id="pg-lp-${esc(r.id)}">${last ? "Last time " + esc(last) : ""}</span><span class="pg-hmore">${open ? "▴ hide" : `${times.length} times ▾`}</span></button>${open ? histList(r, times.slice(1)) : ""}`
       : `<div class="small muted pg-logprev" id="pg-lp-${esc(r.id)}">${last ? "Last time " + esc(last) : ""}</div>`}</td></tr>`;
 }
 const sessLogged = s => (PG.logs[PG.clientId] || []).some(l => l.session_id === s.id && l.done);
 /* Show the line as it was typed ("3x8@44", "44x8 44x8 44x8") while it still matches what's saved; otherwise the saved sets. */
 const typedLines = {};
+// Keep unrecognized text editable without replacing previously saved sets.
+const drafts = new Map();
+const logRevision = new WeakMap();
 function shownLine(s, r, have){
+  if (drafts.has(s.id + "|" + r.id)) return drafts.get(s.id + "|" + r.id);
   const t = typedLines[s.id + "|" + r.id] ?? (s.lines && s.lines[r.id]), same = t != null && JSON.stringify(parseSetLog(t, planOf(r)).map(x => [x.reps, x.weight, !!x.timed])) === JSON.stringify(have.map(x => [x.reps, x.weight, !!x.timed]));
   return same ? t : fmtSetLog(have);
 }
@@ -810,7 +907,11 @@ function shownLine(s, r, have){
 function commitLine(si, ri, value){
   const p = P(); if (!p) return;
   const s = p.weeks[PG.week].sessions[si], r = s && s.rows[ri]; if (!r) return;
-  const list = parseSetLog(value, planOf(r)), line = String(value || "").trim(); typedLines[s.id + "|" + r.id] = line;
+  const list = parseSetLog(value, planOf(r)), line = String(value || "").trim(); const key = s.id + "|" + r.id;
+  if (line && (!list.length || /\d\s*[x×*@]\s*$/i.test(line) || list.some(x => !Number.isFinite(x.reps) || (x.weight != null && !Number.isFinite(x.weight))))){ drafts.set(key, value); return false; }
+  drafts.delete(key);
+  typedLines[key] = line;
+  logRevision.set(s, (logRevision.get(s) || 0) + 1);
   if (PG.savedAt) delete PG.savedAt[s.id];
   // A line with a note in it ("35x6 clean set. 35x5 added pause") is kept as typed, so the note stays.
   const hasNote = hasWords(line);
@@ -1291,7 +1392,7 @@ async function onClick(el, e){
       // Land on today's (or the next) workout, not the top of the program.
       const f = p0 && !c0.shared && focusOf(c0, p0); if (f){ PG.week = f.weekIndex; PG.scrollTo = f.session.id; }
       loadClient(PG.clientId); redraw(); if (!f) window.scrollTo({ top: 0 }); break; }
-    case "pg-back": PG.clientId = null; redraw(); break;
+    case "pg-back": PG.clientId = null; redraw(); window.scrollTo({top:0}); break;
     case "pg-resetview": PG.layout = "days"; PG.mode = "record"; PG.calOpen = null; PG.calPlan = false; PG.clip = null; PG.more = null; PG.editRow = null; PG.repeat = null; PG.scrollTo = null; try { localStorage.setItem("tt.pg.layout", "days"); localStorage.setItem("tt.pg.mode", "record"); } catch (x){} redraw(); break;
     case "pg-sub": PG.sub = el.getAttribute("data-v"); redraw(); break;
     case "pg-heq": { const c = client(PG.clientId); if (!c || c.shared) break; const k = el.getAttribute("data-k"), cur = Array.isArray(c.homeEquipment) ? c.homeEquipment : [];
@@ -1381,16 +1482,39 @@ async function onClick(el, e){
         if (cur.weight == null) patch.weight = prev.weight ?? (isFinite(parseFloat(r.weight)) ? parseFloat(r.weight) : null);
       }
       putSet(si, ri, no, patch, true); redraw(); break; }
-    case "pg-savewk": { const s = p.weeks[wi].sessions[si]; if (!s) break;
-      for (const inp of document.querySelectorAll(`#main [data-wk="${wi}"] input[data-pg="logline"][data-s="${si}"], #main .pg-cal-open input[data-pg="logline"][data-s="${si}"]`)){ const ri2 = +inp.getAttribute("data-r"); clearTimeout(typeTimers[si + "|" + ri2 + "|" + wi]); if (inp.value.trim()) commitLine(si, ri2, inp.value); }
+    case "pg-coach": {
+      const s=p?.weeks[wi]?.sessions[si]; if(s && el.closest(".pg-sess")?.id==="pg-s-"+s.id) return sessionCoach(p,s,si).act(el);
+      break; }
+    case "pg-jump": {
+      const s = p.weeks[wi].sessions[si], {next} = sessionProgress(s);
+      const field = el.closest(".pg-sess").querySelector('input[data-pg="logline"][data-r="' + next + '"]');
+      if(!field){
+        const section=el.closest(".pg-sess");
+        let chosen=section.querySelector(".pg-cells .current");
+        if(!chosen&&next>=0){
+          const pick=section.querySelector('.pg-other[data-j="'+next+'"]');
+          if(pick && section.querySelector(".pg-focus .pg-solid")?.textContent.includes("extra"))pick.click();
+          chosen=document.getElementById("pg-s-"+s.id)?.querySelector(".pg-focus .pg-solid");
+        }
+        if(chosen){chosen.focus({preventScroll:true});chosen.scrollIntoView({block:"center"});}
+        break;
+      }
+      if (field){ field.focus({preventScroll:true}); field.scrollIntoView({block:"center"}); }
+      break; }
+    case "pg-savewk": { const s = p.weeks[wi].sessions[si]; if (!s || PG.saving || sessionCoach(p,s,si).busy) break;
+      if(s.rows.some(r=>r.name && drafts.has(s.id+"|"+r.id))){C.toast("Check the highlighted entry before saving.");break;}
+      if(!sessionCoach(p,s,si).lines){ if(!historyReady.has(PG.clientId)) break; PG.saving=s.id;redraw();try{await C.A.programs.saveProgram(p);(PG.savedAt??={})[s.id]=Date.now();}catch{C.toast("Program not saved. Please retry.");}finally{PG.saving=null;redraw();}break;}
+      if (s.rows.some(r => r.name && drafts.has(s.id + "|" + r.id))){ C.toast("Check the highlighted entry before saving."); redraw(); break; }
+      for (const inp of el.closest(".pg-sess").querySelectorAll('input[data-pg="logline"]')){ const ri2 = +inp.getAttribute("data-r"); clearTimeout(typeTimers[si + "|" + ri2 + "|" + wi]); if (inp.value.trim() && commitLine(si, ri2, inp.value) === false){ redraw(); return; } }
       const rows = (PG.logs[PG.clientId] || []).filter(l => l.session_id === s.id).map(({ source, updated_at, user_id, ...row }) => row);
-      PG.saving = s.id; redraw();
+      const revision = logRevision.get(s); PG.saving = s.id; redraw();
       Promise.all([rows.length ? C.A.programs.saveLogs(rows, p.shared ? p.ownerId : undefined) : null, p.shared ? null : C.A.programs.saveProgram(p)])
-        .then(() => { (PG.savedAt = PG.savedAt || {})[s.id] = Date.now(); })
+        .then(() => { if (logRevision.get(s) === revision) (PG.savedAt = PG.savedAt || {})[s.id] = Date.now(); })
         .catch(() => C.toast("Couldn't save. Check your connection and tap Save again."))
         .finally(() => { PG.saving = null; redraw(); });
       break; }
-    case "pg-asplanned": { const r = p.weeks[wi].sessions[si].rows[ri]; const n = Math.max(1, setCount(r) || 1), w = num(r.weight);
+    case "pg-asplanned": { if(el.closest('td').querySelector('.pg-login')?.value.trim())break;
+      const r = p.weeks[wi].sessions[si].rows[ri]; const n = Math.max(1, setCount(r) || 1), w = num(r.weight);
       commitLine(si, ri, fmtSetLog(Array.from({ length: n }, (_, k) => ({ reps: repsFor(r, k), weight: w, timed: timedPlan(r) })))); redraw(); break; }
     case "pg-layout": {
       const v = el.getAttribute("data-v"); if (v === "cal" && PG.layout === "cal") break;
@@ -1518,6 +1642,7 @@ function onInput(t){
   wkFrom(t);
   const k = t.getAttribute("data-pg"); if (!k) return false;
   const f = t.getAttribute("data-f"), si = +t.getAttribute("data-s"), ri = +t.getAttribute("data-r");
+  if (k === "roster"){ filterRoster(t.value); return true; }
   if (k === "libq"){ PG.libQ = t.value; const pos = t.selectionStart; redraw(); const n = document.getElementById("pg-libq"); if (n){ n.focus(); try { n.setSelectionRange(pos, pos); } catch (x){} } return true; }
   if (k === "calc" || k === "who"){ updateBfPreview(); return true; }
   if (k === "exurl"){ const pv = document.getElementById("ex-prev"); if (pv) pv.innerHTML = t.value.trim() ? videoEmbed(t.value.trim()) : ""; return true; }
@@ -1525,8 +1650,31 @@ function onInput(t){
   if (k === "logline"){ const p = P(), r = p && p.weeks[PG.week].sessions[si].rows[ri], el = r && document.getElementById("pg-lp-" + r.id);
     // Save as you type (a second after you stop), so nothing waits on leaving the box.
     const key = si + "|" + ri + "|" + PG.week, wk = PG.week, v = t.value; clearTimeout(typeTimers[key]);
-    typeTimers[key] = setTimeout(() => { if (PG.week !== wk) return; commitLine(si, ri, v); if (PG.savedAt){ const S = P() && P().weeks[wk].sessions[si]; if (S) delete PG.savedAt[S.id]; } }, 1000);
-    if (el) el.textContent = t.value.trim() ? prevText(parseSetLog(t.value, planOf(r))) || "Type weight x reps for each set, e.g. 215x5 215x5 225x4" : (lastTime(r.name, p.weeks[PG.week].sessions[si].id) ? "Last time " + lastTime(r.name, p.weeks[PG.week].sessions[si].id) : ""); return true; }
+    const session = p.weeks[wk].sessions[si];
+    logRevision.set(session, (logRevision.get(session) || 0) + 1);
+    if (PG.savedAt) delete PG.savedAt[session.id];
+    const bar = t.closest(".pg-sess").querySelector(".pg-recbar");
+    const save = bar.querySelector(".pg-saved");
+    if (save){ save.classList.replace("pg-saved","primary"); save.textContent = "Save"; }
+    t.setAttribute("aria-invalid", "false");
+    t.closest("td").querySelector(".pg-invalid")?.remove();
+    typeTimers[key] = setTimeout(() => {
+      if (PG.week !== wk || P() !== p || p.weeks[wk]?.sessions[si] !== session || session.rows[ri] !== r) return;
+      // Clearing is intentional only on change or Enter, never during a typing pause.
+      if (!v.trim()) return;
+      const invalid = commitLine(si, ri, v) === false;
+      if (invalid && preview) preview.textContent = "Entry not saved. Try 215x3 or 30s.";
+      t.setAttribute("aria-invalid", String(invalid));
+      const {done,total,next} = sessionProgress(session);
+      bar.querySelector('[role="status"]').textContent = done + "/" + total + " sets";
+      const jump = bar.querySelector(".pg-jump");
+      jump.disabled = next < 0; jump.textContent = next < 0 ? "✓ Done" : "Next set ↓";
+    }, 1000);
+    const preview=t.closest('td').querySelector('.pg-typed-preview');
+    if(preview)preview.textContent=typedPreview(v,r);
+    const fill=t.closest('td').querySelector('[data-act="pg-asplanned"]');
+    if(fill)fill.hidden=!!v.trim();
+    return true; }
   if (k === "set"){ const v = t.value === "" ? null : Number(t.value); putSet(+t.getAttribute("data-s"), +t.getAttribute("data-r"), +t.getAttribute("data-n"), { [t.getAttribute("data-f")]: v }); return true; }
   const p = P(); if (!p) return true;
   if (k === "prog"){ p[f] = t.value; saveSoon(p); return true; }
@@ -1537,6 +1685,17 @@ function onInput(t){
   return false;
 }
 const typeTimers = {};
+// A blur triggered by a tap fires before the button click. Keep the target
+// mounted until the pointer is released, then refresh if still on this screen.
+let pressing=false, changedField=null;
+function updateAfterChange(field){
+  if(pressing){changedField=field;return;}
+  setTimeout(()=>{ if(field.isConnected)redraw(); },0);
+}
+function finishPress(){
+  pressing=false;
+  if(changedField){updateAfterChange(changedField);changedField=null;}
+}
 function onChange(t){
   wkFrom(t);
   const k = t.getAttribute("data-pg"); if (!k) return false;
@@ -1544,9 +1703,12 @@ function onChange(t){
   if (k === "recdate"){ // moving the date moves every set already recorded for this session
     const p = P(), S = p && p.weeks[PG.week].sessions[si]; if (!S) return true;
     recOf(S).date = t.value || today();
-    { const s = p.weeks[PG.week].sessions[si]; for (const l of (PG.logs[PG.clientId] || []).filter(x => x.session_id === s.id)){ const ri = s.rows.findIndex(r => r.id === l.row_id); if (ri >= 0) putSet(si, ri, l.set_no, {}); } }
+    if(p.coachBook?.[S.id]){p.coachBook[S.id].date=recOf(S).date;saveSoon(p);}
+    if(PG.savedAt)delete PG.savedAt[S.id];
+    { const s = p.weeks[PG.week].sessions[si]; for (const l of (PG.logs[PG.clientId] || []).filter(x => x.session_id === s.id)){ const ri = s.rows.findIndex(r => r.id === l.row_id); if (ri >= 0) putSet(si, ri, l.set_no, {}, true); } }
+    redraw();
     return true; }
-  if (k === "logline"){ clearTimeout(typeTimers[si + "|" + ri + "|" + PG.week]); commitLine(si, ri, t.value); setTimeout(() => redraw(), 0); return true; }
+  if (k === "logline"){ clearTimeout(typeTimers[si + "|" + ri + "|" + PG.week]); commitLine(si, ri, t.value); updateAfterChange(t); return true; }
   if (k === "prog" && t.getAttribute("data-f") === "startDate"){ redraw(); return true; }
   if (k === "wkstart"){ // which day a week starts on: this program, and the default for new ones
     const p = P(); if (!p || p.shared) return true; p.weekStart = +t.value; saveSoon(p);
@@ -1991,6 +2153,82 @@ body.pg-is-dragging,body.pg-is-dragging *{cursor:grabbing!important;user-select:
 .lg-ex{border:1px solid var(--line);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px}
 .lg-h{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .lg-set{display:grid;grid-template-columns:48px 1fr 1fr auto;gap:6px;align-items:center}
+/* Trainer workspace */
+#main:has(.pg-top){--muted:color-mix(in srgb,var(--ink) 65%,var(--surface));gap:14px}
+.pa-main:has(.pg-sess.rec):not(:has(.pg-cal-open)){max-width:960px}
+.pg-roster-tasks:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:14px}
+.pg-roster-tasks:empty,.pg-results:empty{display:none}
+.pg-find{display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;color:var(--muted)}
+.pg-find input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--ink);font-size:16px;height:46px}
+.pg-find:focus-within,.pg-login:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.pg-next{background:linear-gradient(115deg,var(--accent-soft),var(--surface));border-color:color-mix(in srgb,var(--accent) 42%,var(--line));justify-content:center}
+.pg-next .pg-brief{margin:0;padding-top:10px}
+.pg-next .who{gap:12px;min-width:0;overflow-wrap:anywhere}
+.pg-next .pg-slot-brief{font-size:13px;color:var(--ink2)}
+.pg-slot-brief summary{cursor:pointer}
+.pg-live-label{display:inline-flex;align-items:center;gap:7px}
+.pg-live-label::before{content:"";width:8px;height:8px;border-radius:50%;background:#22c577;box-shadow:0 0 0 4px #22c57724,0 0 10px #22c577aa}
+.pg-next.pg-live{border-color:#22bc79;background:linear-gradient(115deg,var(--pos-bg),var(--surface));box-shadow:0 0 0 2px #23c77a26,0 0 19px #23c77a44}
+.pg-next.pg-live h3{color:var(--pos)}
+.pg-next.pg-live .btn.primary{background:#11734a;color:white}
+@media(prefers-reduced-motion:no-preference){
+ .pg-next.pg-live{animation:pg-onair 3s ease-in-out infinite alternate}
+ @keyframes pg-onair{to{box-shadow:0 0 0 2px #23c77a44,0 0 24px #23c77a70}}
+}
+@media(max-width:650px){.pg-next.pg-live,.pg-next:not(.pg-live){gap:9px}.pg-next .card-h{gap:7px}}
+.pg-next .av{width:42px;height:42px;font-size:15px}
+.pg-next .btn.primary,.pg-roster .btn.primary,.pg-recbar .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent}
+.pg-roster .btn.sm{min-height:36px;min-width:70px}
+.pg-clist .who a{overflow-wrap:anywhere}
+.pg-clist tr:hover{background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.pg-sess.rec{gap:10px}
+.pg-sess.rec .pg-sname{background:transparent;border:1px solid transparent;padding:3px 0;font-size:18px;letter-spacing:-.025em}
+.pg-sess.rec .pg-sname:hover{border-color:var(--line)}
+.pg-sess.rec .pg-recbar{padding:10px 12px;gap:8px;background:var(--surface2);border:1px solid var(--line);border-radius:12px}
+.pa-main>.pg-sess.rec .pg-recbar{position:sticky;top:62px;z-index:8;box-shadow:0 3px 8px #0001}
+.pg-track{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px 14px;flex:1;min-width:min(100%,300px);margin-right:12px;font-size:13px;font-variant-numeric:tabular-nums}
+.pg-track button{background:none;color:var(--accent);border:0;font-weight:600;padding:4px 0;cursor:pointer}
+.pg-track .pg-person{text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;color:var(--ink)}
+.pg-track .pg-jump:disabled{color:var(--pos);opacity:1;cursor:default}
+.pg-sess.rec .pg-recbar .btn.sm,.pg-sess.rec .pg-recbar .pg-in[type=date]{min-height:36px;margin:0}
+.pg-sess.rec .pg-recbar label{margin-right:auto;min-width:0}
+.pg-sess.rec .pg-recrow td{padding:9px 0 9px 12px!important;box-shadow:inset 3px 0 var(--g,var(--line))}
+.pg-sess.rec .pg-recrow+.pg-recrow td{border-top:1px solid var(--line)}
+.pg-sess.rec .pg-logname{align-items:center;line-height:1.4;margin-bottom:6px}
+.pg-sess.rec .pg-logname b{font-size:15px;overflow-wrap:anywhere}
+.pg-sess.rec .pg-logname .small{color:var(--accent);font-weight:500}
+.pg-sess.rec .pg-login{font-size:16px;min-height:40px;scroll-margin:185px 0 100px}
+.pg-sess.rec .pg-logline .btn.sm{min-height:40px;padding:5px 12px;color:var(--accent);background:var(--accent-soft);border-color:transparent}
+.pg-sess.rec .pg-logprev{padding:5px 0 0;font-size:12.5px;color:var(--muted);line-height:1.4}
+.pg-hmore{color:var(--ink2);padding:2px 7px}
+.pg-login[aria-invalid=true]{border-color:var(--neg)}
+.pg-invalid{color:var(--neg)}
+#main:has(.pg-login:focus) .pg-fab{visibility:hidden}
+@media(max-width:650px){
+ .pa-main:has(.pg-top){padding:12px 10px 100px}
+ .pg-sess.rec,.pg-roster,.pg-next{padding:12px}
+ .pg-sess.rec .pg-recbar{gap:7px 6px;padding:7px 9px}
+ .pa-main>.pg-sess.rec .pg-recbar{top:49px}
+ .pg-track{flex:1 0 100%;margin:0;gap:4px 10px}
+ .pg-track button{min-height:32px}
+ .pg-sess.rec .pg-recbar .btn.sm{padding:4px 8px}
+ .pg-sess.rec .pg-recbar .pg-in[type=date]{width:132px}
+ .pg-sess.rec .pg-logname{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:7px}
+ .pg-sess.rec .pg-logname .small{grid-column:2}
+ .pg-sess.rec .pg-recrow td{padding:8px 0 8px 8px!important}
+ .pg-clist tr{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"who btn" "when btn" "prog btn";column-gap:5px}
+ .pg-clist td:nth-child(3){padding-left:42px!important}
+ .pg-clist td:nth-child(3):has(>.muted:only-child){display:none}
+ .pg-next .card-h>.btn{width:100%;min-height:40px}
+ .pg-sess.rec .pg-qa-in{font-size:16px}
+}
+@media(max-width:650px){.pg-save-time{display:none}}
+@media(max-width:375px){
+ .pg-sess.rec .pg-recbar .pg-in[type=date]{width:116px;font-size:12px;padding:2px}
+ .pg-sess.rec .pg-recbar .btn.sm{font-size:12px;padding:4px}
+ .pg-sess.rec .pg-recbar{padding:6px;gap:4px}
+}
+
 `;
 
 /* ---------- drag to reorder (pointer events: mouse, finger or pen) ---------- */
@@ -2182,6 +2420,13 @@ function onDragKey(e){
 
 function attach(ctx){
   C = ctx;
+  document.addEventListener("visibilitychange",()=>{
+    if(!document.hidden && document.querySelector("#main .pg-roster") && !PG.clientId)redraw();
+  });
+  document.addEventListener("pointerdown",()=>{pressing=true;},true);
+  document.addEventListener("pointerup",finishPress,true);
+  document.addEventListener("pointercancel",finishPress,true);
+  window.addEventListener("blur",finishPress);
   let errAt = 0; // a broken button shouldn't fail silently: say what went wrong, so it can be reported
   const onErr = m => { if (!PG.clientId || Date.now() - errAt < 4000) return; errAt = Date.now(); try { C.toast("Something went wrong: " + String(m).slice(0, 140)); } catch (x){} };
   window.addEventListener("error", e => onErr(e.message || e.error));
