@@ -28,6 +28,8 @@ export function buildProgramsDemo(){
         reps: r.name === "Hamstring Curl" ? 11 - k : parseInt(r.reps, 10) || null, weight: r.weight ? Number(r.weight) + (k === n && r.name !== "Hamstring Curl" ? 5 : 0) : null, timed: /^\s*\d+\s*s\b/.test(r.reps || ""), done: true, logged_on: day, source: s.homework ? "client" : "trainer" });
     }
   }
+  const sample=program.weeks[2].sessions[0], lift=sample.rows[0];
+  program.coachBook={[sample.id]:{date:iso(addDays(start,14)),rows:{[lift.id]:{name:lift.name,rir:2,note:"Smooth last set. Keep the same setup next week."}}}};
   // Older history typed under other names (as imported from another app), so the demo shows names counted together.
   const old = [["DB Chest Press", 30], ["Dumbell chest press", 35], ["DB bench press", 40], ["DB Chest Press for Depth", 25], ["Barbell Deadlift", 135], ["Conventional Deadlift", 145], ["deadlift", 155]];
   for (let wk = 12; wk >= 4; wk--) old.forEach(([name, w], j) => {
@@ -75,6 +77,7 @@ export function demoProgramsAdapter(){
     },
     // Demo stand-in for the AI assistant: canned but shaped exactly like the real /api/ai results.
     async ai(b){
+      if(b.action==="sessioncoach")return {result:{tip:"Demo · Local cue. "+(b.snapshot.estimated>(b.snapshot.minutes??Infinity)?"Review the shorter set list before moving on.":b.snapshot.now.length?"Check the latest set against the target and record RIR before progressing.":"Confirm the written target and ask how the warm-up felt.")}};
       await new Promise(r => setTimeout(r, 400));
       if (b.action === "readrun") return { result: { runs: (b.images || []).map((_, i) => ({ image: i + 1, miles: 3.1, pace: "12:48", hr: 136, note: "Demo: numbers are made up here; the live app reads the screenshot" })) } };
       if (b.action === "runcoach") return { result: { summary: "Demo: she's running about 3 miles, 2-3 times a week. Heart rate is steady in the low-to-mid 130s, and recent runs are a little slower at the same heart rate, so keep most runs easy and build distance slowly.",

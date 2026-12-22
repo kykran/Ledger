@@ -425,6 +425,13 @@ export function workoutEmail({ first, trainer, session, weekLabel, when, link })
 export function parseSetLog(str, plan = {}){
   let t = String(str || "").toLowerCase().replace(/×|\*/g, "x").replace(/\b(lbs?|kgs?|reps?)\b/g, " ").replace(/(\d)\s*(?:seconds?|secs?|s)(?=x|@|\s|$)/g, "$1s").replace(/\s*x\s*/g, "x").replace(/\s+/g, " ").trim();
   if (!t) return [];
+  // The trainer entry field explicitly labels every pair as weight × reps.
+  // Preserve the existing import and client-side shorthand outside this field.
+  if(plan.weightFirst && /^(?:bw|\d+(?:\.\d+)?)x\d+(?:[ ,]+(?:bw|\d+(?:\.\d+)?)x\d+)*$/.test(t)){
+    const pairs=t.split(/[ ,]+/);
+    if(pairs.length>12)return [];
+    return pairs.map(chunk=>{const [w,n]=chunk.split('x');return {weight:w==='bw'?null:Number(w),reps:Number(n),...(plan.timed?{timed:true}:{})};});
+  }
   t = dropNotes(t); if (!t) return [];
   // A number ending in s is seconds: "30s", "3x30s", "3x30s@25", "45s 45s 30s". Bare numbers on a timed exercise are seconds too.
   if (/\ds(?=x|@|\s|$)/.test(t) || plan.timed) return parseTimed(t, plan);
@@ -444,7 +451,7 @@ export function parseSetLog(str, plan = {}){
     if (!isFinite(a)) continue;
     if (b == null){ out.push({ reps: a, weight: W(out.length ? out[out.length - 1].weight : pw) }); continue; } // bare number = reps
     // weight x reps; read "8x44" as 44 for 8 when that's plainly what it means. Never flip when the first number is the bigger one ("55x5").
-    const pr = planReps(out.length), repsFirst = a < b && Number.isInteger(a) && ((a <= 30 && b > 30) || (pr != null && a === pr && b !== pr) || (pw != null && b === pw && a !== pw));
+    const pr = planReps(out.length), repsFirst = !plan.weightFirst && a < b && Number.isInteger(a) && ((a <= 30 && b > 30) || (pr != null && a === pr && b !== pr) || (pw != null && b === pw && a !== pw));
     const [w, r] = repsFirst ? [b, a] : [a, b];
     for (let k = 0; k < Math.min(12, c || 1); k++) out.push({ reps: r, weight: W(w) });            // weight x reps (x sets)
     if (out.length >= 12) break;
