@@ -54,3 +54,53 @@ test('Typed trainer logs always read weight first, including light loads',()=>{
   assert.equal(parseSetLog('3x5@215',plan).length,3);
   assert.equal(parseSetLog('30s',plan)[0].timed,true);
 });
+
+import {plannedCopy,reviewableDraft,workoutEmail} from '../src/programs-core.js';
+test('Copy resets logs, dates and IDs, and keeps private details out of another client’s workout',()=>{
+ const s={id:'source',name:'Lower',day:2,notes:'private',lines:['215x3'],byClient:true,
+  rows:[{id:'row',name:'Squat',exId:'sq',sets:'4',reps:'5',weight:'185',group:'A',note:'private',done:true}]};
+ const original=structuredClone(s);
+ const dst=plannedCopy(s,{day:0,cross:true});
+ assert.equal(dst.day,0);
+ assert.notEqual(dst.id,s.id);
+ assert.notEqual(dst.rows[0].id,s.rows[0].id);
+ assert.equal(dst.rows[0].exId,'sq');
+ assert.equal(dst.rows[0].sets,'4');
+ assert.doesNotMatch(JSON.stringify(dst),/private|215|185|done|byClient/);
+ assert.equal(plannedCopy(s,{cross:true,weights:true}).rows[0].weight,'185');
+ assert.equal(plannedCopy(s).rows[0].note,'private');
+ assert.equal(plannedCopy(s).day,undefined);
+ assert.deepEqual(s,original);
+});
+test('Trainer review details stay out of client workouts and email',()=>{
+ const s={name:'Upper',rows,summary:'AI review',prompt:'private',flags:['private']};
+ const result={summary:'AI review',weeks:[{sessions:[s]}]};
+ assert.ok(reviewableDraft(result));
+ assert.equal(reviewableDraft({sessions:[{...s,notes:'Drafted with AI'}]}),false);
+ assert.equal(reviewableDraft({sessions:[{...s,rows:[{name:'Row',note:'ChatGPT'}]}]}),false);
+ assert.equal(reviewableDraft({sessions:[{rows:[]}]}),false);
+ const session=plannedCopy(s);
+ const email=workoutEmail({first:'A',trainer:'B',session});
+ const view=clientProgramView({client:{name:'A'},programs:[{weeks:[{sessions:[session]}]}],logs:[],exercises:[],measurements:[]});
+ for(const x of [session,email,view]){
+  assert.match(JSON.stringify(x),/Upper/);
+  assert.doesNotMatch(JSON.stringify(x),/AI review|private|prompt|flags/);
+ }
+});
+
+import {linkUp,splitAt} from '../src/programs-core.js';
+test('Record can join three exercises and split at either boundary without changing row identity or targets',()=>{
+ const items=['A','B','C','D','E'].map((group,id)=>({group,id,weight:String(10*id),sets:'3',reps:'10'}));
+ const original=structuredClone(items);
+ const ids=items.slice();
+ const groups=()=>items.map(x=>x.group);
+ linkUp(items,3);
+ assert.deepEqual(groups(),['A','B','C1','C2','D']);
+ linkUp(items,4);
+ assert.deepEqual(groups(),['A','B','C1','C2','C3']);
+ splitAt(items,3);
+ assert.deepEqual(groups(),['A','B','C','D1','D2']);
+ splitAt(items,4);
+ assert.deepEqual(items,original);
+ items.forEach((r,i)=>assert.equal(r,ids[i]));
+});

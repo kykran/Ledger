@@ -16,3 +16,11 @@ Open Programs and find Maya Chen. Record opens with one text field per exercise.
 ## Verification
 
 Use npm ci, node --test scripts/coach.test.mjs and npm run build. Run npm run dev:ui and open /programs.html?demo. The existing client, studio and billing routes remain in the project. Before release, verify hosted writes and reloads with a test account, including shared programs, and test a hosted AI request. The private demo cannot verify those integrations.
+
+## Trainer workout shortcuts
+
+- Calendar shows + New workout on each editable date. Tap + on narrow empty days. Type an exercise and press Enter to start. Done editing returns to Record.
+- Copy on a workout opens a destination picker. Choose a client, program and date, or keep a copy until you navigate to another day. The clipboard lasts for this page session. Check the workout title and exercise names before sharing. Cross-client copies omit notes and default to blank planned weights. Completed logs stay with the original.
+- Draft with AI opens a trainer preview. Review the exercise details, revise if needed, choose a date and select Add. The offline demo uses examples. Hosted drafting uses the existing AI endpoint. Client self-service is unchanged.
+
+In Record, tap Superset between exercises to join adjacent blocks. Tap Unlink at any boundary to split the block there. Link new beside Add exercise applies to future additions until turned off.
