@@ -104,3 +104,53 @@ test('Record can join three exercises and split at either boundary without chang
  assert.deepEqual(items,original);
  items.forEach((r,i)=>assert.equal(r,ids[i]));
 });
+
+test('Each paste is independent and the clipboard retains the original plan',()=>{
+ const source={name:'Strength',rows:structuredClone(rows)};
+ const clipboard=plannedCopy(source);
+ source.rows[0].sets='9';
+ const first=plannedCopy(clipboard,{day:1,cross:true});
+ first.rows[1].reps='25';
+ const second=plannedCopy(clipboard,{day:3});
+ assert.equal(second.rows[0].sets,'3');
+ assert.equal(second.rows[1].reps,'8');
+ assert.equal(first.rows[0].weight,'');
+ assert.equal(second.rows[0].weight,'30');
+ assert.equal(second.day,3);
+ assert.equal(first.day,1);
+ assert.equal(clipboard.day,undefined);
+ assert.notEqual(first.id,second.id);
+ assert.deepEqual(second.rows.map(x=>x.group),['A','B1','B2','C']);
+ second.rows.forEach((row,i)=>assert.notEqual(row.id,first.rows[i].id));
+});
+
+import {cycleWeeks,sampleCycle} from '../src/progression.js';
+test('Weight and reps keep the original structure, with blank logs and independent IDs',()=>{
+ const source={name:'Day C',homework:true,rows:rows.map(r=>({...r,completed:[{weight:30,reps:8}]}))};
+ const spec={weeks:1,days:[{day:0,source}]};
+ const result=sampleCycle(spec);
+ result.sessions[0].rows[0].sets='99';
+ const next=cycleWeeks(spec,result)[0].sessions[0];
+ assert.equal(next.day,0);
+ assert.equal(next.homework,true);
+ assert.equal(next.rows[0].sets,'3');
+ assert.equal(next.rows[0].weight,'32.5');
+ assert.equal(next.rows[0].completed,undefined);
+ assert.equal(source.rows[0].weight,'30');
+ assert.deepEqual(next.rows.map(r=>r.group),['A','B1','B2','C']);
+ result.sessions[0].rows.reverse();
+ assert.throws(()=>cycleWeeks(spec,result));
+});
+test('Rebuild requires two chosen primary lifts in order, every weekday and all weekly targets',()=>{
+ const spec={weeks:4,focus:'Core',days:[{day:1,primary:['Squat','Bench']},{day:3,primary:['Deadlift','Row']}]};
+ const result=sampleCycle(spec),weeks=cycleWeeks(spec,result);
+ assert.equal(weeks.length,4);
+ for(const w of weeks)w.sessions.forEach((s,i)=>{
+  assert.equal(s.day,spec.days[i].day);
+  assert.deepEqual(s.rows.slice(0,2).map(r=>r.name),spec.days[i].primary);
+ });
+ assert.notEqual(weeks[0].sessions[0].id,weeks[1].sessions[0].id);
+ for(const change of [r=>r.sessions.pop(),r=>r.sessions[0].day=2,r=>r.sessions[1].rows[0].name='Other',r=>r.sessions[0].rows[0].targets.pop(),r=>r.sessions[1].rows[0].note='Drafted with AI']){
+  const bad=structuredClone(result);change(bad);assert.throws(()=>cycleWeeks(spec,bad));
+ }
+});
