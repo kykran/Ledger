@@ -24,6 +24,7 @@ const DIRECTIONS = { stability: "more stability and control (unilateral, anti-ro
 const SYSTEM = `You are the programming assistant inside Trainer Tally, working for a certified personal trainer who runs one-on-one sessions.
 You draft, critique and progress strength and conditioning programs. The trainer reviews everything you write and makes the final call.
 
+Workout titles, labels, instructions, exercise names, notes and cues are client-facing. Write only the training content in those fields. Never include assistant identity, AI attribution, draft status, private trainer instructions, internal reasoning or references to the prompt. Keep concerns for the trainer in flags.
 How to work:
 - Be specific and practical, the way an experienced strength coach writes a program card: exercise, sets, reps, load guidance, short coaching note.
 - Prefer exercises from the trainer's library and use their exact names. You may suggest new exercises when they are clearly better; give them a clear, standard name and mark them new.
@@ -201,6 +202,7 @@ export default async function handler(req, res){
     if (action === "create"){
       const br = b.brief || {};
       task = `Draft a new program.\nWeeks: ${Math.min(12, Math.max(1, +br.weeks || 4))}\nIn-studio sessions per week: ${Math.min(6, Math.max(1, +br.daysPerWeek || 2))}\nHomework sessions per week: ${Math.min(4, Math.max(0, +br.homework || 0))}\nGoal: ${br.goal || "general strength and fitness"}\nEquipment: ${br.equipment || "full gym"}\n${Array.isArray(c.homeEquipment) ? `Homework is done at home with only: bodyweight${c.homeEquipment.length ? ", " + c.homeEquipment.join(", ") : ""}${c.homeEquipmentNote ? " (" + String(c.homeEquipmentNote).slice(0, 300) + ")" : ""}. Use nothing else in homework sessions.\n` : ""}Other: ${br.notes || "none"}\nProgress sensibly week to week. Week labels like "Week 1".`;
+      if(br.single)task+="\nReturn exactly one week with one in-person workout, no homework. Duration: "+Math.max(5,Math.min(180,Number(br.minutes)||50))+" minutes. Use a concise workout name and client-ready instructions.";
     } else if (action === "critique"){
       task = `Critique this program as a senior coach reviewing a colleague's work. Check balance of movement patterns, volume per muscle, exercise order, progression across weeks, fit with the client's goals and notes, and anything risky.\n\nPROGRAM "${p.name}":\n${(p.weeks || []).map(fmtWeek).join("\n\n")}`;
     } else {
