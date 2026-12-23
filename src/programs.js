@@ -1,3 +1,4 @@
+import {cycleWeeks,sampleCycle} from "./progression.js";
 import { coach } from "./coach.js";
 /* Trainer Tally · Programs (trainer side).
  * Exercise library, per-client programs (weeks > sessions > rows), set logging, measurements and progress charts.
@@ -43,7 +44,7 @@ const P = () => PG.progs && [...PG.progs, ...PG.shared].find(p => p.id === PG.pr
 const libById = () => Object.fromEntries([...(PG.sharedLib || []), ...(PG.lib || [])].map(e => [e.id, e]));
 const libByName = () => Object.fromEntries((PG.lib || []).map(e => [e.name.trim().toLowerCase(), e]));
 /* Programs other trainers shared with me show up as virtual clients: "sh:<owner>:<their client id>". */
-/* If I have my own client with the same name (both trainers see Claire), the shared program shows under my client instead, so we both work in one program. */
+/* Match shared programs to the existing local client when names coincide. */
 const nameKey = n => String(n || "").trim().toLowerCase();
 /* Exercise names that count as one lift (spelling, short forms, word order), plus the trainer's own merges. */
 const merges = () => (C.S.prof && C.S.prof.liftMerges) || {};
@@ -349,7 +350,7 @@ function renderClient(){
   const head = `<div class="pg-top"><button class="btn sm" data-act="pg-back">← All clients</button>
     <div class="who" style="margin-right:auto">${C.avatar(c)}<b style="font-size:16px">${esc(c.name)}</b></div>
     <div class="seg" role="group" aria-label="Client view">${[["program", "Program"], ["progress", "Progress"]].map(([v, l]) => `<button data-act="pg-sub" data-v="${v}" aria-pressed="${PG.sub === v}">${l}</button>`).join("")}</div>
-    ${C.A.programs.ai && !c.shared ? '<button class="btn sm pg-draft" data-act="pg-ai" data-mode="workout">✦ Draft with AI</button>' : ''}
+    ${C.A.programs.ai && !c.shared ? '<button class="btn sm pg-draft" data-act="pg-ai" data-mode="workout">✦ Draft with AI</button><button class="btn sm" data-act="pg-newprog">New program</button>' : ''}
     ${c.shared ? `<span class="tag">shared by ${esc(c.ownerName || "another trainer")}</span>` : `<button class="btn sm" data-act="pg-share">${C.A.access ? "Client app" : link ? "Client link" : "Share with client"}</button>`}</div>`;
   const first = esc(c.name.split(" ")[0]), wm = c.workoutEmail || "off";
   /* Notes and workout emails fold into one line; open it when you need it. */
@@ -380,8 +381,8 @@ function saveHomeEq(c, list, note){
 function renderProgram(c, progs){
   const p = P();
   if (!p && c.shared) return `<section class="card"><div class="empty">This program is no longer shared with you.</div></section>`;
-  if (!p) return `<section class="card"><div class="empty"><b>No program for ${esc(c.name.split(" ")[0])} yet</b><span>Start one, then add weeks, sessions and exercises.</span>
-    <div class="actions"><input id="pg-newname" class="pg-in" placeholder="Program name" value="${esc(c.name.split(" ")[0])}'s program"><button class="btn primary" data-act="pg-new">Start program</button>${PG.clip?.type==="session"?'<button class="btn" data-act="pg-pastesess">Paste workout…</button>':""}<button class="btn" data-act="pg-tc">Import from TrueCoach</button></div></div></section>`;
+  if (!p) return `${clipboardBar(null)}<section class="card"><div class="empty"><b>No program for ${esc(c.name.split(" ")[0])} yet</b><span>Start one, then add weeks, sessions and exercises.</span>
+    <div class="actions"><input id="pg-newname" class="pg-in" placeholder="Program name" value="${esc(c.name.split(" ")[0])}'s program"><button class="btn primary" data-act="pg-new">Start program</button><button class="btn" data-act="pg-tc">Import from TrueCoach</button></div></div></section>`;
   tidyProgram(p);
   const W = p.weeks || [], wi = Math.min(PG.week, Math.max(0, W.length - 1)); PG.week = wi;
   const week = W[wi];
@@ -414,7 +415,7 @@ function renderProgram(c, progs){
   const canRec = week && (week.sessions || []).some(written);
   const fmode = PG.layout !== "cal" && canRec && !p.shared ? `<button class="btn pg-fabmode ${MODE === "record" ? "rec" : ""}" data-act="pg-mode" data-v="${MODE === "record" ? "plan" : "record"}" data-fab="1" title="${MODE === "record" ? "Write and edit the program" : "Log what the client did"}">${MODE === "record" ? "✎ Plan" : "● Record"}</button>` : "";
   const zbtn = W.length ? `<div class="pg-fab">${fmode}<button class="btn pg-zoombtn" data-act="pg-layout" data-v="${PG.layout === "cal" ? "days" : "cal"}">${PG.layout === "cal" ? "◎ Today" : "▦ Calendar"}</button></div>` : "";
-  const cs = clip?.type === "session" ? `<div class="pg-clipbar" role="status"><span>${esc(clip.data.name)} copied</span><button class="btn sm primary" data-act="pg-pastesess">Paste…</button><button class="btn sm ghost" data-act="pg-clipx" aria-label="Clear copied workout">×</button></div>` : "";
+  const cs = clipboardBar(p);
   return zbtn + cs + `<section class="card pg-prog">
     <div class="pg-bar"><b class="pg-pname" title="${esc(p.name)}">${esc(p.name)}</b>${layoutSeg}${PG.layout === "cal" ? "" : modeSeg + weekChips}
       <span class="small muted pg-savest" id="pg-save">${esc(PG.save)}</span>
@@ -424,7 +425,7 @@ function renderProgram(c, progs){
   ${PG.layout !== "cal" ? (setTimeout(() => { const ch = document.querySelector('#main .pg-weeks [aria-selected="true"]'), row = ch && ch.parentElement; if (row && row.scrollWidth > row.clientWidth && (ch.offsetLeft < row.scrollLeft || ch.offsetLeft + ch.offsetWidth > row.scrollLeft + row.clientWidth)) row.scrollLeft = ch.offsetLeft - row.offsetLeft - 8; }, 0), "") : ""}
   ${PG.layout !== "cal" && PG.scrollTo ? (() => { const to = PG.scrollTo; PG.scrollTo = null; setTimeout(() => { const el = to === "top" ? document.querySelector("#main .pg-prog") : document.getElementById("pg-s-" + to); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 30); return ""; })() : ""}
   ${PG.layout === "cal" ? renderCalendar(c, p) : week && MODE === "plan" ? renderWeeks(c, p, wi) : week ? (week.sessions || []).map((s, si) => renderSession(p, wi, si, s)).join("") : `<div class="card"><div class="empty">No weeks yet. <button class="btn sm primary" data-act="pg-addweek">Add a week</button></div></div>`}
-  ${week && PG.layout !== "cal" ? `<div class="pg-acts" style="justify-content:flex-start"><button class="btn" data-act="pg-addsess">+ ${MODE === "plan" ? "Workout without a day" : "Workout"}</button>${clip && clip.type === "session" ? `<button class="btn" data-act="pg-pastesess">Paste “${esc(clip.data.name)}”</button>` : ""}</div>` : ""}
+  ${week && PG.layout !== "cal" ? `<div class="pg-acts" style="justify-content:flex-start"><button class="btn" data-act="pg-addsess">+ ${MODE === "plan" ? "Workout without a day" : "Workout"}</button>${clip && clip.type === "session" ? `<button class="btn" data-act="pg-pastesess">Paste to…</button>` : ""}</div>` : ""}
   <datalist id="pg-exlist">${(PG.lib || []).slice().sort((a, b) => a.name.localeCompare(b.name)).map(e => `<option value="${esc(e.name)}"></option>`).join("")}</datalist>`;
 }
 /* New workout on weekday d of the current week; with fromId, a copy of that workout (named Day B, C...). */
@@ -448,17 +449,204 @@ function copySource(p, wi, d){
 }
 /* While a workout is copied, every day gets a Paste button. */
 function pasteBtn(p, d, when, wi){
-  const cl = PG.clip; if (!cl || cl.type !== "session" || p.shared) return "";
-  return `<button class="pg-paste" data-act="pg-pasteday" data-d="${d}"${wi != null ? ` data-w="${wi}"` : ""} aria-label="Paste ${esc(cl.data.name)} on ${esc(when)}">⧉ Paste</button>`;
+  const cl = PG.clip; if (!cl || cl.type !== "session" || !canPaste(p)) return "";
+  return `<button class="pg-paste" data-act="pg-pasteday" data-d="${d}"${wi != null ? ` data-w="${wi}"` : ""} aria-label="Paste ${esc(cl.data.name)} on ${esc(when)}">Paste</button>`;
+}
+function openCycle(p,wi,session,calendarDate){
+  const id=PG.clientId,c=client(id);
+  if(c.shared||!C.A.programs.ai)return;
+  const available=canPaste(p)?p.weeks[wi]?.sessions.filter(written)||[]:[];
+  const startDay=p?.weekStart??profWeekStart()??1;
+  const order=Array.from({length:7},(_,i)=>(+startDay+i)%7);
+  const nextWeek=weekDates({weekStart:startDay,startDate:today()},1)[0];
+  const after=p?.weeks.length?weekDates(p,p.weeks.length)[0]:nextWeek;
+  const next=session?datePlus(calendarDate||sourceDate(p,wi,session),7):null;
+  const weekStart=ymd(after>nextWeek?after:nextWeek);
+  const dialog=document.createElement("dialog");
+  dialog.className="pg-sheet pg-transfer pg-cycle";
+  dialog.setAttribute("aria-label","Progress workout or build program");
+  document.body.appendChild(dialog);
+  const draft={focus:"",weeks:4,start:weekStart,equipment:"Full gym",selected:new Set(),lifts:{},name:"",days:[]};
+  const template=available.map(s=>{
+    const date=sourceDate(p,wi,s);
+    return {s,day:s===session&&next?next.getDay():date.getDay()};
+  });
+  let mode,busy=false,review,request;
+  const valid=()=>dialog.open&&PG.clientId===id&&P()===p;
+  const $=q=>dialog.querySelector(q);
+  const fail=message=>{const error=$('[role=alert]');error.textContent=message;error.scrollIntoView({block:"nearest"});};
+  const shell=(title,body,back,submit)=>{
+    dialog.innerHTML=`<form><div class="pg-flex"><strong>${esc(title)}</strong><button type="button" data-close aria-label="Close">×</button></div>
+      <small>${esc(c.name)} · Trainer only${C.A.name==="demo"?" · Sample targets":""}</small>
+      ${body}<div role="alert"></div>${submit?`<button class="pg-solid" type="submit">${esc(submit)}</button>`:""}
+      ${back?'<button type="button" data-back>Back</button>':""}</form>`;
+    $('[data-close]').onclick=()=>{if(!busy)dialog.close()};
+    if(back)$('[data-back]').onclick=back;
+    $('form').onsubmit=e=>e.preventDefault();
+    dialog.scrollTop=0;
+  };
+  const choice=(id,title,desc)=>`<button type="button" class="pg-choice" data-choice="${id}"><b>${esc(title)} ›</b><small>${esc(desc)}</small></button>`;
+  function choose(){
+    shell("Progress",`<b>${esc(session.name)}</b>`+choice("single","Weight × reps","Same exercises and sets · "+dateText(next))+choice("new","New program","Progress this training week or rebuild from scratch.")); 
+    $('[data-choice=single]').onclick=()=>{mode="single";generate()};
+    $('[data-choice=new]').onclick=program;
+  }
+  function program(){
+    shell("New program",choice("rebuild","Rebuild","Choose training days, two primary lifts per day and a focus.")+
+      (template.length?choice("continue","Progression","Build from "+(p.weeks[wi].label||"this week")+" · "+template.length+" workouts. Keep exercises and progress targets."):"")+
+      '<button type="button" data-blank>Start blank</button>',session?choose:null);
+    $('[data-blank]').onclick=()=>{dialog.close();C.closeModal();const np={id:pid("p"),weekStart:startDay,...newProgram(id,"New program")};PG.progs.push(np);PG.progId=np.id;PG.week=0;PG.sub="program";saveSoon(np);redraw();};
+    dialog.querySelectorAll('[data-choice]').forEach(b=>b.onclick=()=>{mode=b.dataset.choice;setup()});
+  }
+  function setup(){
+    const rebuild=mode==="rebuild";
+    shell(rebuild?"Rebuild":"Progression",`
+      <label>Program name<input name="name" maxlength="90" placeholder="Strength block" value="${esc(draft.name)}"></label>
+      <div class="pg-pair"><label>Week of<input type="date" name="start" required value="${draft.start}"></label><label>Weeks<input type="number" min="1" max="12" required name="weeks" value="${draft.weeks}"></label></div>
+      <label>Focus<textarea name="focus" maxlength="600" placeholder="Upper body strength, unilateral work, core…">${esc(draft.focus)}</textarea></label>
+      <label>Equipment<input name="equipment" maxlength="160" value="${esc(draft.equipment)}"></label>
+      ${rebuild?`<b data-frequency></b><div class="pg-days">${order.map(d=>`<button type="button" data-day="${d}" aria-pressed="${draft.selected.has(d)}">${DOW[d]}</button>`).join("")}</div>
+      <div data-lifts></div><datalist id="cycle-library">${PG.lib.map(x=>`<option value="${esc(x.name)}"></option>`).join("")}</datalist>`:
+      `<b>${esc(p.weeks[wi].label)} · ${template.length} workouts per week</b>${template.map(({s,day},i)=>`<label>${esc(s.name)}<select data-index="${i}">${order.map(d=>`<option value="${d}" ${d===day?"selected":""}>${DOW[d]}</option>`).join("")}</select></label>`).join("")}`}
+    `,program,"Draft program");
+    const form=$("form");
+    function lifts(){
+      const selected=order.filter(d=>draft.selected.has(d));
+      $('[data-frequency]').textContent=selected.length?selected.length+(selected.length===1?" day":" days")+" per week · 2 primary lifts each":"Choose training days";
+      $('[data-lifts]').innerHTML=selected.map(d=>`<div class="pg-lifts"><b>${DOW[d]}</b>${[0,1].map(i=>`<input required maxlength="100" data-lift="${d}-${i}" list="cycle-library" aria-label="${DOW[d]} primary lift ${i+1}" placeholder="Primary lift ${i+1}" value="${esc(draft.lifts[d+"-"+i]||"")}">`).join("")}</div>`).join("");
+    }
+    if(rebuild){
+      lifts();
+      dialog.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{
+        const d=+b.dataset.day;
+        if(draft.selected.has(d))draft.selected.delete(d);else draft.selected.add(d);
+        b.setAttribute("aria-pressed",draft.selected.has(d));lifts();
+      });
+    }
+    form.oninput=({target:t})=>{
+      if(t.dataset.lift)draft.lifts[t.dataset.lift]=t.value;
+      if(t.dataset.index!=null)template[+t.dataset.index].day=+t.value;
+    };
+    form.onsubmit=e=>{
+      e.preventDefault();
+      Object.assign(draft,Object.fromEntries(new FormData(form)));
+      draft.weeks=+draft.weeks;
+      if(rebuild){
+        draft.days=order.filter(d=>draft.selected.has(d)).map(day=>({day,primary:[0,1].map(i=>draft.lifts[day+"-"+i]?.trim())}));
+        if(!draft.days.length)return fail("Choose at least one day.");
+        for(const {day,primary} of draft.days)if(primary.some(x=>!x)||primary[0].toLowerCase()===primary[1].toLowerCase())return fail("Choose two different lifts for "+DOW[day]+".");
+      }
+      generate();
+    };
+  }
+  function describe(s,day){
+    const source=plannedCopy(s);
+    const writtenRows=s.rows.filter(x=>String(x.name||"").trim());
+    source.rows.forEach((r,i)=>{r.completed=loggedSets(s,writtenRows[i]);delete r.id;delete r.exId;});
+    delete source.id;
+    return {day,source};
+  }
+  function back(){if(mode==="single")choose();else setup();}
+  async function generate(){
+    const single=mode==="single";
+    const days=single?[describe(session,next.getDay())]:mode==="rebuild"?draft.days:template.map(({s,day})=>describe(s,day));
+    request={days,weeks:single?1:draft.weeks,focus:single?"Progress only weight and reps":draft.focus,equipment:single?"Keep current equipment":draft.equipment};
+    shell("Drafting…","<p>Reviewing the plan and recent logs. Nothing has been saved.</p>");
+    try{
+      const result=C.A.name==="demo"?sampleCycle(request):(await C.A.programs.ai({action:"cycle",clientId:id,cycle:request})).result;
+      if(!valid())return;
+      review=cycleWeeks(request,result,libByName());
+      preview(result.flags||[]);
+    }catch(e){
+      if(!valid())return;
+      shell("Draft unavailable",`<p>${esc(e.message||"Please try again.")}</p><button type="button" data-retry>Try again</button>`,back);
+      $('[data-retry]').onclick=generate;
+    }
+  }
+  function preview(flags){
+    const single=mode==="single";
+    const start=single?next:weekZero({weekStart:startDay,startDate:draft.start});
+    const label=draft.name.trim()||(mode==="rebuild"?"Strength block":p.name+" · Next block");
+    const target=r=>r.weight?r.weight+" × "+r.reps:r.reps+(/[a-z]/i.test(r.reps)?"":" reps");
+    const existing=single&&(p.weeks[weeksSince(weekDates(p,0)[0],next)]?.sessions.some(s=>hasDay(s)&&+s.day===next.getDay())||sessionForDate(p,next,apptsOf(c)));
+    const cards=review.map((week,k)=>{
+      const content=week.sessions.map((s,i)=>{
+        const from=request.days[i].source;
+        const date=single?next:datePlus(start,k*7+order.indexOf(s.day));
+        return `<section><small>${esc(dateText(date))}</small><h3>${esc(s.name)}</h3>${s.rows.map((r,j)=>{
+          const old=k?review[k-1].sessions[i].rows[j]:from?.rows[j];
+          const prev=old?target(old):"";
+          return `<div class="pg-change"><b>${esc([r.group,r.name].filter(Boolean).join(" · "))}</b><span>${esc(r.sets)} sets · ${prev&&prev!==target(r)?`<small>${esc(prev)} → </small>`:""}${esc(target(r))}</span>${r.note?`<small>${esc(r.note)}</small>`:""}</div>`;
+        }).join("")}</section>`;
+      }).join("");
+      return single?content:`<details ${!k?"open":""}><summary>${esc(week.label)} · ${esc(dateText(datePlus(start,k*7)))}</summary>${content}</details>`;
+    }).join("");
+    shell(single?"Weight × reps":"Review program",`
+      ${single?"<small>Same movements, sets and supersets. Logs start blank.</small>":`<b>${esc(label)}</b><small>${review.length} weeks · ${request.days.length} workouts per week</small>`}
+      ${existing?"<p>Another workout is scheduled that day. Both will be kept.</p>":""}
+      ${flags.map(f=>`<p>⚠ ${esc(f.exercise)} · ${esc(f.concern)} ${esc(f.alternative||"")}</p>`).join("")}
+      ${cards}`,back,single?"Add · "+dateText(next):"Create program");
+    $("form").onsubmit=async e=>{
+      e.preventDefault();if(!valid()||busy)return;
+      busy=true;
+      const submit=$('[type=submit]');submit.disabled=true;submit.textContent="Saving…";
+      try{
+        await saveCycle({p,id,single,next,start,startDay,label,review});
+        dialog.close();
+      }catch(err){busy=false;submit.disabled=false;submit.textContent="Try again";fail("Couldn’t save. Check your connection and try again.");}
+    };
+  }
+  dialog.oncancel=e=>{if(busy)e.preventDefault()};
+  dialog.onclose=()=>dialog.remove();
+  dialog.addEventListener("click",e=>{if(busy){e.preventDefault();e.stopImmediatePropagation();}},true);
+  if(session)choose();else program();
+  dialog.showModal();
+}
+async function saveCycle({p,id,single,next,start,startDay,label,review}){
+  const wi=single?weeksSince(weekDates(p,0)[0],next):0;
+  const out=single?p:{id:pid("p"),...newProgram(id,label),weekStart:startDay,startDate:ymd(start)};
+  const weeks=single?weeksForSave(p):review;
+  if(single){
+    if(wi<0||wi>weeks.length+52)throw Error("Check date");
+    const s=review[0].sessions[0];
+    const prev=!s.homework&&inferredBooking(p,next,client(id));
+    while(weeks.length<=wi)weeks.push(newWeek("Week "+(weeks.length+1)));
+    const w=weeks[wi];
+    weeks[wi]={...w,sessions:[...w.sessions.map(x=>x===prev?{...x,day:s.day}:x),s]};
+  }
+  const updatedAt=new Date().toISOString();
+  const pending=!!timers[out.id];clearTimeout(timers[out.id]);
+  try{await C.A.programs.saveProgram({...out,weeks,updatedAt});}
+  catch(e){if(pending)saveSoon(out);throw e;}
+  Object.assign(out,{weeks,updatedAt});
+  if(!single)PG.progs.push(out);
+  PG.week=wi;PG.progId=out.id;PG.sub="program";PG.span=null;PG.more=null;PG.repeat=null;PG.scrollWk=null;
+  const s=review[0].sessions[0];
+  PG.calFor=out.id;PG.calOpen=single?s.id:null;PG.calAt=single?ymd(next):null;PG.calPlan=false;
+  PG.scrollTo=null;PG.draftWeek=null;
+  redraw();
+  setTimeout(()=>{
+    const el=document.getElementById("pg-s-"+s.id)||document.getElementById("pg-cw-"+wi);
+    el?.scrollIntoView({block:"start",inline:"center"});
+  },100);
+  C.toast(single?"Added · "+dateText(next):"Program created");
+}
+
+function progressButton(s,wi){
+  if(!written(s)||!canPaste(P())||!C.A.programs.ai)return "";
+  return `<button type="button" class="btn sm pg-step" data-act="pg-cycle" data-sid="${esc(s.id)}" data-w="${wi}">Progress</button>`;
 }
 function copyButton(s,wi){
   if(!written(s))return "";
-  return `<button type="button" class="btn sm pg-copy-direct" data-act="pg-copysess" data-sid="${esc(s.id)}" ${wi==null?'':'data-w="'+wi+'"'} aria-label="Copy ${esc(s.name)}">Copy</button>`;
+  return `<button type="button" class="btn sm pg-copy-direct" data-act="pg-copysess" data-sid="${esc(s.id)}" ${wi==null?'':'data-w="'+wi+'"'} aria-label="Copy ${esc(s.name)}">${PG.clip?.from===s.id?"Copied ✓":"Copy"}</button>`;
 }
 const dateText=d=>d.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});
 function sourceDate(p,wi,s){
   const ds=weekDates(p,wi);
   if(hasDay(s))return ds.find(d=>d.getDay()===+s.day);
+  const done=(PG.logs[PG.clientId]||[]).find(l=>l.session_id===s.id&&l.done&&l.logged_on);
+  const logged=done&&ds.find(d=>ymd(d)===String(done.logged_on).slice(0,10));
+  if(logged)return logged;
   const appts=apptsOf(client(PG.clientId));
   const booking=appts.find(d=>sessionForDate(p,d,appts)?.session.id===s.id);
   return booking||ds.find(d=>ymd(d)===today())||ds[0];
@@ -469,16 +657,83 @@ function inferredBooking(program,dt,c){
   const s=sessionForDate(program,dt,apptsOf(c))?.session;
   return s&&!hasDay(s)?s:null;
 }
-function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
+function canPaste(p){
+  return p && !p.shared && !p.imported && p.status!=="archived";
+}
+function clipboardBar(p){
+  const clip=PG.clip;
+  if(clip?.type!=="session")return "";
+  const cross=clip.owner!==PG.clientId;
+  const direct=(!p&&!client(PG.clientId)?.shared)||(canPaste(p)&&PG.layout!=="cal"&&MODE==="record");
+  return `<div class="pg-clipbar" role="status"><span><b>${esc(clip.data.name)}</b><small>${cross?"No notes or weights":"Workout copied"}</small></span>
+    ${direct?`<button class="btn sm primary" data-act="pg-pastenow">${p?"Paste":"Paste today"}</button>`:""}
+    <button class="btn sm ${direct?"ghost":"primary"}" data-act="pg-pastesess">Paste to…</button>
+    <button class="btn sm ghost" data-act="pg-clipx" aria-label="Clear copied workout">×</button></div>`;
+}
+function refreshClipboard(anchor){
+  const scrollers=()=>[...document.querySelectorAll("#main .pg-cal-days,#main .pg-board")];
+  const left=scrollers().map(e=>e.scrollLeft);
+  const top=anchor?.getBoundingClientRect().top;
+  const date=anchor?.closest("[data-cdate]")?.dataset.cdate;
+  const id=anchor?.closest(".pg-sess")?.id;
+  redraw();
+  scrollers().forEach((e,i)=>{if(left[i])e.scrollLeft=left[i]});
+  const next=date?document.querySelector(`#main [data-cdate="${date}"]`):id?document.getElementById(id):null;
+  if(next&&top!=null)window.scrollBy(0,next.getBoundingClientRect().top-top);
+}
+function pasteFeedback(where){
+  const line=document.querySelector("#main .pg-clipbar small");
+  if(!line){C.toast("Pasted · "+where);return;}
+  const previous=line.textContent;
+  line.textContent="✓ Pasted · "+where;
+  setTimeout(()=>{if(line.isConnected)line.textContent=previous;},1800);
+}
+function pasteNow(p,wi,dt){
+  const clip=PG.clip,c=client(PG.clientId);
+  if(clip?.type!=="session"||!c||c.shared||(p&&!canPaste(p)))return;
+  if(!p){
+    dt=new Date(); wi=0;
+    p={id:pid("p"),weekStart:profWeekStart(),...newProgram(c.id,valIn("pg-newname").trim()||"Program"),startDate:ymd(dt)};
+    PG.progs.push(p);PG.progId=p.id;
+  }
+  if(!Number.isInteger(wi)||wi<0||wi>p.weeks.length+51)return;
+  const item=plannedCopy(clip.data,{cross:c.id!==clip.owner,day:dt?.getDay()});
+  const original=dt&&!item.homework&&inferredBooking(p,dt,c);
+  if(original)original.day=dt.getDay();
+  while(p.weeks.length<=wi)p.weeks.push(newWeek("Week "+(p.weeks.length+1)));
+  const week=p.weeks[wi];
+  week.sessions.push(item);
+  PG.week=wi;PG.repeat=null;PG.more=null;PG.scrollWk=null;
+  saveSoon(p);
+  refreshClipboard();
+  if(PG.layout!=="cal"&&MODE==="record")document.getElementById("pg-s-"+item.id)?.scrollIntoView({block:"center"});
+  pasteFeedback(dt?dateText(dt):week.label);
+}
+function workoutShortcut(e){
+  if(!PG.clientId||e.defaultPrevented||e.repeat||e.isComposing||e.altKey||e.shiftKey||!(e.metaKey||e.ctrlKey))return;
+  if(e.target.isContentEditable||e.target.closest("input,textarea,select,[role=textbox]")||document.querySelector("dialog[open],#modal .sheet")||!window.getSelection()?.isCollapsed)return;
+  const k=e.key.toLowerCase();
+  if(k!=="c"&&k!=="v")return;
+  const selector=k==="c"?".pg-card-copy,.pg-sess":".pg-cal-d,.pg-col";
+  const hovered=document.querySelector(`#main :is(${selector}):hover`);
+  const box=hovered||e.target.closest(selector);
+  const btn=box?.querySelector(k==="c"?".pg-copy-direct":".pg-paste")||
+    (k==="v"&&!box&&document.querySelector("#main .pg-clipbar [data-act=pg-pastenow]"));
+  if(btn&&btn.getClientRects().length){
+    e.preventDefault();
+    btn.click();
+  }
+}
+function placeWorkout(clip,{date,approved=false}={}){
   const origin=P(), originId=PG.clientId;
   const people=myClients().filter(c=>c.active!==false).slice().sort((a,b)=>a.name.localeCompare(b.name));
   const current=client(originId);
   if(current&&!people.some(x=>x.id===current.id))people.unshift(current);
   const dialog=document.createElement('dialog');
   dialog.className='pg-sheet pg-transfer';
-  dialog.setAttribute('aria-label',approved?'Schedule workout':'Copy workout');
+  dialog.setAttribute('aria-label',approved?'Schedule workout':'Paste workout');
   dialog.innerHTML=`<form>
-    <div class="pg-flex"><strong>${approved?"Schedule workout":"Copy workout"}</strong><button type="button" aria-label="Close" data-close>×</button></div>
+    <div class="pg-flex"><strong>${approved?"Schedule workout":"Paste workout"}</strong><button type="button" aria-label="Close" data-close>×</button></div>
     <div class="small muted">${esc(clip.data.name)} · ${clip.data.rows.filter(x=>x.name).length} exercises</div>
     <label>Client<select name="client" ${approved?'disabled':''}>${people.map(c=>`<option value="${esc(c.id)}" ${c.id===originId?'selected':''}>${esc(c.name)}</option>`).join('')}</select></label>
     <label>Program<select name="program"></select></label>
@@ -488,7 +743,6 @@ function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
     <label class="pg-weight-option"><input type="checkbox" name="weights"> Include planned weights</label>
     <div class="pg-destination small" role="status"></div>
     <button type="submit" class="pg-solid"></button>
-    ${!approved&&!clipboard?'<button type="button" data-keep>Copy only · paste later</button>':''}
   </form>`;
   const form=dialog.querySelector('form'), fields=form.elements, get=k=>fields.namedItem(k);
   const status=dialog.querySelector('[role=status]'),submit=dialog.querySelector('[type=submit]');
@@ -524,7 +778,7 @@ function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
     get('weights').checked=!isCross();
     get('weights').closest('label').hidden=!isCross();
     if(c.shared&&!choices.length){submit.disabled=true;status.textContent="Choose a client with a writable program.";return;}
-    if(!date&&isCross()){
+    if(!date&&(isCross()||!target())){
       const next=nextOf(c);get('date').value=next?ymd(next):today();
     }else get('date').value=ymd(date||datePlus(clip.date,7));
     describe();
@@ -542,8 +796,6 @@ function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
     dialog.remove();
     if(approved&&!busy&&PG.ai?.step==="result"&&PG.clientId===originId&&P()===origin)aiSheet();
   };
-  const keep=dialog.querySelector('[data-keep]');
-  if(keep)keep.onclick=()=>{PG.clip=clip;dialog.close();redraw();};
   form.onsubmit=async e=>{
     e.preventDefault();
     if(busy||!form.reportValidity()||PG.clientId!==originId||P()!==origin)return;
@@ -570,7 +822,7 @@ function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
       busy=false;for(const x of fields)x.disabled=false;get('client').disabled=approved;
       submit.textContent='Try again';status.textContent="Couldn’t save. Check your connection and try again.";return;
     }
-    if(approved)PG.ai=null;else PG.clip=null;
+    if(approved)PG.ai=null;
     dialog.close();PG.repeat=null;PG.more=null;PG.span=null;PG.scrollWk=null;
     PG.clientId=c.id;PG.progId=p.id;PG.week=wi;PG.sub='program';PG.draftWeek=null;
     if(c.id!==originId)loadClient(c.id);
@@ -580,7 +832,7 @@ function placeWorkout(clip,{date,approved=false,clipboard=false}={}){
       const el=document.getElementById("pg-s-"+item.id);
       if(el)el.scrollIntoView({block:'center',inline:'center'});
     },80);
-    C.toast((approved?'Added':'Pasted')+' for '+c.name+' · '+dateText(dt));
+    if(approved)C.toast('Added for '+c.name+' · '+dateText(dt));else pasteFeedback(dateText(dt));
   };
   document.body.appendChild(dialog);chooseClient();dialog.showModal();
   submit.focus({preventScroll:true});
@@ -627,7 +879,7 @@ function renderBoard(c, p, wi, week){
     const dow = d.getDay(), k = ymd(d), here = all.filter(x => hasDay(x.s) && +x.s.day === dow), bk = booked[k];
     const head = `<div class="pg-colh ${k === tk ? "today" : ""}"><span class="pg-colday">${DOW[dow]} <b>${d.getDate()}</b></span>${bk ? `<span class="pg-booked" title="${esc(c.name.split(" ")[0])} is booked">📅 ${esc(bk.map(tm).join(", "))}</span>` : ""}${here.length ? `<button class="pg-colplus" data-act="pg-addday" data-d="${dow}" title="Add another workout on ${DOW[dow]}" aria-label="Add another workout on ${DOW[dow]} ${d.getDate()}">+</button>` : ""}</div>`;
     const paste = pasteBtn(p, dow, `${DOW[dow]} ${d.getDate()}`);
-    cols.push(`<div class="pg-col ${here.length ? "" : "empty"} ${bk ? "booked" : ""}" data-day="${dow}">${head}${here.length ? "" : paste}${here.map(x => renderSession(p, wi, x.si, x.s, dates)).join("")}${here.length ? paste : `<button class="pg-col-add" data-act="pg-addday" data-d="${dow}" aria-label="Add a workout on ${DOW[dow]} ${d.getDate()}"><span>+</span>Workout</button>${bk && (() => { const src = copySource(p, wi, dow); return src ? `<button class="pg-col-copy" data-act="pg-copyday" data-d="${dow}" data-from="${esc(src.id)}" title="Start from ${esc(src.name)} and change what you need">⧉ Copy ${esc(src.name)}</button>` : ""; })() || ""}`}</div>`);
+    cols.push(`<div class="pg-col ${here.length ? "" : "empty"} ${bk ? "booked" : ""}" data-day="${dow}">${head}${paste}${here.map(x => renderSession(p, wi, x.si, x.s, dates)).join("")}${here.length ? "" : `<button class="pg-col-add" data-act="pg-addday" data-d="${dow}" aria-label="Add a workout on ${DOW[dow]} ${d.getDate()}"><span>+</span>Workout</button>${bk && (() => { const src = copySource(p, wi, dow); return src ? `<button class="pg-col-copy" data-act="pg-copyday" data-d="${dow}" data-from="${esc(src.id)}" title="Start from ${esc(src.name)} and change what you need">⧉ Copy ${esc(src.name)}</button>` : ""; })() || ""}`}</div>`);
   }
   return `<div class="pg-board" role="list">${cols.join("")}</div>`;
 }
@@ -719,7 +971,7 @@ function renderCalendar(c, p){
       }
       items.push(...othersOn(dt, key));
       const create=p.shared||p.imported||p.status==="archived"?"":`<button type="button" class="pg-new-date" data-act="pg-cal-write" data-w="${wi}" data-d="${dt.getDay()}" aria-label="New workout for ${esc(dt.toDateString())}">+ <span>New workout</span></button>`;
-      return `<div data-cdate="${key}" data-cw="${wi}" data-dow="${dt.getDay()}" class="pg-cal-d ${items.length ? "has" : ""} ${items.some(h => h.startsWith('<div class="pg-cal-open"')) ? "open" : ""} ${key === tk ? "today" : ""} ${key < tk ? "past" : ""}"><div class="pg-cal-dn"><span>${dt.toLocaleDateString(undefined, { weekday: "short" })}</span><b>${dt.getDate()}</b></div>${create}${items.join("")}${pasteBtn(p, dt.getDay(), dt.toDateString(), wi)}</div>`;
+      return `<div data-cdate="${key}" data-cw="${wi}" data-dow="${dt.getDay()}" class="pg-cal-d ${items.length ? "has" : ""} ${items.some(h => h.startsWith('<div class="pg-cal-open"')) ? "open" : ""} ${key === tk ? "today" : ""} ${key < tk ? "past" : ""}"><div class="pg-cal-dn"><span>${dt.toLocaleDateString(undefined, { weekday: "short" })}</span><b>${dt.getDate()}</b></div>${pasteBtn(p, dt.getDay(), dt.toDateString(), wi)}${create}${items.join("")}</div>`;
     }).join("");
     const left = (w.sessions || []).filter(x => !used.has(x.id) && (x.rows || []).some(r => r.name));
     const strip = (label, list) => list.length ? `<div class="pg-cal-left"><span class="small muted">${label}</span>${list.map(x => card(x, wi, false, "", "left" + wi)).join("")}</div>` : "";
@@ -800,8 +1052,8 @@ function renderSession(p, wi, si, s, dates){
   if (!board && MODE === "record" && !written(s)) return `<section class="card pg-sess pg-sess-empty" id="pg-s-${esc(s.id)}"><div class="pg-row"><b>${esc(s.name)}</b><span class="small muted">Nothing written yet</span><button class="btn sm" data-act="pg-editsess" data-s="${si}" style="margin-left:auto">✎ Write it in Plan</button></div></section>`;
   return `<section class="card pg-sess ${panel?.lines?"pg-type":""} ${s.homework ? "hw" : ""} ${recS ? "rec" : ""} ${board ? "pg-mini" : ""}" id="pg-s-${esc(s.id)}" data-si="${si}">
     ${board ? boardHead(p, si, s, dates, cKey, rep) : `<div class="card-h"><div class="pg-row" style="flex:1"><input class="pg-in pg-sname" data-pg="sess" data-s="${si}" data-f="name" value="${esc(s.name)}" aria-label="Session name">
-      <label class="check small pg-planonly"><input type="checkbox" data-pg="sess" data-s="${si}" data-f="homework" ${s.homework ? "checked" : ""}> Homework <span class="muted">(client can log)</span></label>${copyButton(s,wi)}${recS ? `<button class="btn sm ghost pg-dots pg-recdots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${PG.more === s.id}" aria-label="Tools for ${esc(s.name)}">${panel?.lines?"Tools":"⋯"}</button>` : ""}</div>
-      <div class="pg-acts ${recS ? "pg-recacts" : ""} ${recS && PG.more === s.id ? "open" : ""}">${panel?.lines?`${panel.tools()}<label class="small">Date <input type="date" aria-label="Workout date" class="pg-in" data-pg="recdate" data-s="${si}" value="${esc(recOf(s).date)}"></label>${micButton(si,s)}`:""}${hwSwitch(si, s)}${recS ? `<button class="btn sm" data-act="pg-editsess" data-s="${si}" title="Switch to Plan to rewrite this workout">✎ Edit workout</button>` : ""}${C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}${!p.shared && C.A.programs.emailWorkout ? `<button class="btn sm" data-act="pg-mail" data-s="${si}" title="Email this workout to the client now">✉ Email</button>` : ""}
+      <label class="check small pg-planonly"><input type="checkbox" data-pg="sess" data-s="${si}" data-f="homework" ${s.homework ? "checked" : ""}> Homework <span class="muted">(client can log)</span></label>${copyButton(s,wi)}${progressButton(s,wi)}${recS ? `<button class="btn sm ghost pg-dots pg-recdots" data-act="pg-more" data-id="${esc(s.id)}" aria-expanded="${PG.more === s.id}" aria-label="Tools for ${esc(s.name)}">${panel?.lines?"Tools":"⋯"}</button>` : ""}</div>
+      <div class="pg-acts ${recS ? "pg-recacts" : ""} ${recS && PG.more === s.id ? "open" : ""}">${panel?.lines?`${panel.tools()}<label class="small">Date <input type="date" aria-label="Workout date" class="pg-in" data-pg="recdate" data-s="${si}" value="${esc(recOf(s).date)}"></label>${micButton(si,s)}`:""}${hwSwitch(si, s)}${recS ? `<button class="btn sm" data-act="pg-editsess" data-s="${si}" title="Switch to Plan to rewrite this workout">✎ Edit workout</button>` : ""}${(board||p.shared)&&C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}${!p.shared && C.A.programs.emailWorkout ? `<button class="btn sm" data-act="pg-mail" data-s="${si}" title="Email this workout to the client now">✉ Email</button>` : ""}
         ${rep ? "" : `<button class="btn sm pg-planonly" data-act="pg-repeat" data-s="${si}">Repeat…</button>`}
         <button class="btn sm ghost pg-planonly" data-act="pg-up" data-s="${si}" aria-label="Move up" ${si ? "" : "disabled"}>↑</button>
         ${PG.confirm === cKey ? `<button class="btn sm danger" data-act="pg-delsess" data-s="${si}">Delete?</button>` : `<button class="btn sm ghost pg-planonly" data-act="pg-confirm" data-k="${cKey}">Delete</button>`}</div></div>`}
@@ -828,7 +1080,7 @@ function boardHead(p, si, s, dates, cKey, rep){
   const open = PG.more === s.id || PG.confirm === cKey;
   const day = `<select class="pg-in pg-day" data-pg="sessday" data-s="${si}" aria-label="Day for ${esc(s.name)}"><option value="" ${hasDay(s) ? "" : "selected"}>No day</option>${dates.map(d => `<option value="${d.getDay()}" ${hasDay(s) && +s.day === d.getDay() ? "selected" : ""}>${DOW[d.getDay()]} ${d.getDate()}</option>`).join("")}</select>`;
   const menu = open ? `<div class="pg-menu" role="menu">
-      ${C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}
+      ${(board||p.shared)&&C.A.programs.ai ? `<button class="btn sm" data-act="pg-ai" data-mode="progress" data-s="${si}">✦ Progress</button>` : ""}
       ${!p.shared && C.A.programs.emailWorkout ? `<button class="btn sm" data-act="pg-mail" data-s="${si}">✉ Email it</button>` : ""}
       ${rep ? "" : `<button class="btn sm" data-act="pg-repeat" data-s="${si}">Repeat…</button>`}
       <label class="check small"><input type="checkbox" data-pg="sess" data-s="${si}" data-f="homework" ${s.homework ? "checked" : ""}> Homework</label>
@@ -1453,7 +1705,7 @@ function aiSheet(){
       <div class="field"><label for="ai-min">Minutes</label><input type="number" min="5" max="180" id="ai-min" value="${esc(X.minutes||50)}"></div>
       <div class="field"><label for="ai-eq">Equipment</label><input id="ai-eq" value="${esc(X.equipment||'Full gym')}"></div>
       <div class="field full"><label for="ai-notes">Trainer instructions</label><textarea id="ai-notes" rows="2" placeholder="Preferences or substitutions">${esc(X.notes||'')}</textarea></div></div>
-      <div class="actions"><button class="btn primary" data-act="pg-ai-go">Draft workout</button><button class="btn ghost" data-act="pg-ai" data-mode="create">Draft a full program</button></div>`;
+      <div class="actions"><button class="btn primary" data-act="pg-ai-go">Draft workout</button><button class="btn ghost" data-act="pg-newprog">Draft a full program</button></div>`;
     else if (X.mode === "create") body = `${notesLine}<div class="form">
         <div class="field"><label for="ai-weeks">Weeks</label><input id="ai-weeks" type="number" min="1" max="12" value="4"></div>
         <div class="field"><label for="ai-days">Sessions per week</label><input id="ai-days" type="number" min="1" max="6" value="2"></div>
@@ -1596,7 +1848,13 @@ async function onClick(el, e){
     case "pg-heq": { const c = client(PG.clientId); if (!c || c.shared) break; const k = el.getAttribute("data-k"), cur = Array.isArray(c.homeEquipment) ? c.homeEquipment : [];
       const list = cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k]; PG.setupOpen = true;
       saveHomeEq(c, list).then(() => redraw()).catch(() => {}); break; }
-    case "pg-new": case "pg-newprog": {
+    case "pg-cycle": {
+      const index=+el.dataset.w,source=p.weeks[index]?.sessions.find(x=>x.id===el.dataset.sid);
+      const key=el.closest("[data-cdate]")?.dataset.cdate;
+      if(source)openCycle(p,index,source,key?new Date(key+"T12:00:00"):null);
+      break; }
+    case "pg-newprog": if(C.A.programs.ai){C.closeModal();openCycle(p,wi);break;}
+    case "pg-new": {
       const name = act === "pg-new" ? (valIn("pg-newname").trim() || "Program") : "New program";
       const np = { id: pid("p"), weekStart: profWeekStart(), ...newProgram(PG.clientId, name) };
       PG.progs.push(np); PG.progId = np.id; PG.week = 0; saveSoon(np); redraw(); break; }
@@ -1613,14 +1871,19 @@ async function onClick(el, e){
     case "pg-copysess": {
       const from=el.hasAttribute("data-w")?+el.dataset.w:wi;
       const x=p.weeks[from]?.sessions.find(row=>row.id===el.dataset.sid);
-      if(x)placeWorkout({type:"session",owner:PG.clientId,from:x.id,date:sourceDate(p,from,x),data:plannedCopy(x)});
+      if(x){
+        PG.clip={type:"session",owner:PG.clientId,from:x.id,date:sourceDate(p,from,x),data:plannedCopy(x)};
+        const anchor=el.closest("[data-cdate]")||el.closest(".pg-sess");
+        refreshClipboard(anchor);
+      }
       break; }
     case "pg-pasteday": {
       const w=el.hasAttribute("data-w")?+el.dataset.w:wi;
-      if(PG.clip?.type==="session")placeWorkout(PG.clip,{clipboard:true,date:weekDates(p,w).find(d=>d.getDay()===+el.dataset.d)});
+      pasteNow(p,w,weekDates(p,w).find(d=>d.getDay()===+el.dataset.d));
       break; }
-    case "pg-clipx": PG.clip=null;redraw();break;
-    case "pg-pastesess": if(PG.clip?.type==="session")placeWorkout(PG.clip,{clipboard:true,date:p?weekDates(p,wi)[0]:new Date()}); break;
+    case "pg-pastenow": pasteNow(p,wi);break;
+    case "pg-clipx": PG.clip=null;refreshClipboard();break;
+    case "pg-pastesess": if(PG.clip?.type==="session")placeWorkout(PG.clip); break;
     case "pg-delsess": mutate(p => p.weeks[wi].sessions.splice(si, 1)); break;
     case "pg-tohw": mutate(p => { const x = p.weeks[wi].sessions[si]; x.homework = true; x.wasSession = true; }); C.toast("Now homework. They'll see it in their app"); break;
     case "pg-unhw": mutate(p => { const x = p.weeks[wi].sessions[si]; x.homework = false; delete x.wasSession; }); C.toast("Back to a session"); break;
@@ -1992,11 +2255,41 @@ const CSS = `
 .pg-card-copy{display:grid;gap:3px;min-width:0}
 .pg-card-copy .pg-copy-direct{width:100%;justify-content:center}
 #main .pg-card-copy .pg-copy-direct{min-height:29px;font-size:12px}
+#main .pg-step{background:var(--accent-soft);color:var(--accent);min-height:35px;padding:5px 8px;border:0}
+#main .pg-type .card-h>.pg-row:has(.pg-step){display:flex;flex-wrap:wrap;gap:5px}
+#main .pg-type .card-h>.pg-row:has(.pg-step) .pg-sname{flex:1 1 96px;min-width:86px}
+@media(max-width:480px){
+  #main .pg-type .card-h>.pg-row:has(.pg-step) .pg-sname{flex-basis:100%;width:100%!important}
+  #main .pg-type .card-h>.pg-row:has(.pg-step) button{flex:1;justify-content:center}
+}
+.pg-cycle{box-sizing:border-box;width:min(94vw,460px)}
+.pg-cycle .pg-choice{border:1px solid var(--line);text-align:left;display:grid;gap:6px;padding:16px;font-size:16px;background:var(--surface2)}
+.pg-cycle .pg-choice small{line-height:1.45;font-weight:400}
+.pg-cycle .pg-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.pg-cycle .pg-days button{padding:0;font-size:12px;color:var(--ink);background:var(--surface2);min-height:42px}
+.pg-cycle .pg-days button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
+.pg-cycle .pg-lifts{padding:10px 0;border-top:1px solid var(--line)}
+.pg-cycle .pg-pair{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:10px;font-size:13px}
+.pg-cycle textarea{box-sizing:border-box;resize:vertical}
+.pg-cycle .pg-change{display:grid;gap:2px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.pg-cycle .pg-change span{color:var(--accent)}
+.pg-cycle section,.pg-cycle details{min-width:0;overflow-wrap:anywhere}
+.pg-cycle summary{cursor:pointer;font-weight:bold;padding:10px 0}
+.pg-cycle [role=alert]{color:#f69477}
+.pg-cycle [role=alert]:empty{display:none}
 #main .pg-draft{color:var(--accent);background:var(--accent-soft);border-color:transparent;min-height:38px}
 #main:has(.pg-clipbar) .pg-fab{position:static;justify-content:flex-end}
 .pg-new-date{display:block;width:100%;border:1px dashed var(--line);border-radius:8px;background:transparent;color:var(--muted);padding:6px 1px;font:inherit;font-weight:600;font-size:12px;min-height:34px;cursor:pointer}
 .pg-cal-d.today .pg-new-date,.pg-new-date:hover,.pg-new-date:focus-visible{color:var(--accent);background:var(--accent-soft);border-color:var(--accent)}
 @media(max-width:760px){.pg-cal-d:not(.has) .pg-new-date span{display:none}.pg-cal-d:not(.has) .pg-new-date{font-size:19px}.pg-new-date{min-height:40px}}
+#main .pg-clipbar small,#main .pg-clipbar b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#main .pg-clipbar small{color:var(--muted);font-size:11px}
+#main .pg-clipbar button{flex:none;min-height:38px;padding:5px 9px}
+#main .pg-clipbar span{flex:1}
+#main .pg-paste{min-height:36px;display:grid;place-items:center;padding:0;font-size:12px}
+#main .pg-paste:focus-visible{outline:2px solid var(--accent)}
+#main .pg-cal-d:has(.pg-paste):not(.has){flex-basis:66px}
+#main:has(.pg-clipbar){padding-bottom:145px}
 #main .pg-clipbar{right:14px;left:14px;max-width:420px;margin:auto}
 .pg-transfer .pg-weight-option:not([hidden]){display:flex;align-items:center;gap:10px}
 .pg-transfer .pg-weight-option input{width:18px;height:18px;margin:0}
@@ -2314,7 +2607,7 @@ body.pg-is-dragging,body.pg-is-dragging *{cursor:grabbing!important;user-select:
 .pg-login.on{border-color:color-mix(in srgb,var(--pos) 55%,var(--line));background:color-mix(in srgb,var(--pos) 7%,var(--bg))}
 .pg-logok{color:var(--pos);font-weight:700;font-size:13px;white-space:nowrap}
 .pg-logprev{min-height:1.3em;padding-bottom:4px}
-/* Record: tight rows, no empty gaps (Kyle 2026-10-30: "remove dead space"). */
+/* Compact Record rows. */
 .pg-logprev:empty{display:none}
 .pg-sess.rec .pg-recrow td{padding:8px 0 2px 10px!important}
 .pg-sess.rec .pg-logname{position:relative;margin-bottom:4px;padding-right:24px;row-gap:0}
@@ -2682,6 +2975,7 @@ function onDragKey(e){
 }
 
 function attach(ctx){
+  if(C && C.A!==ctx.A)PG.clip=null;
   C = ctx;
   document.addEventListener("visibilitychange",()=>{
     if(!document.hidden && document.querySelector("#main .pg-roster") && !PG.clientId)redraw();
@@ -2706,7 +3000,7 @@ function attach(ctx){
   document.addEventListener("touchmove", e => { if (CDRAG && CDRAG.on) e.preventDefault(); }, { passive: false });
   document.addEventListener("click", e => { if (Date.now() - cdragEnded < 400){ e.preventDefault(); e.stopPropagation(); } }, true);
   document.addEventListener("contextmenu", e => { if (CDRAG) e.preventDefault(); });
-  document.addEventListener("keydown", onDragKey); document.addEventListener("keydown", onBuilderKey);
+  document.addEventListener("keydown", workoutShortcut); document.addEventListener("keydown", onDragKey); document.addEventListener("keydown", onBuilderKey);
   document.addEventListener("focusout", e => { const t = e.target; if (t.getAttribute && t.getAttribute("data-pg") === "qa"){ wkFrom(t); const si = t.getAttribute("data-s"), wk = PG.week; setTimeout(() => { const b = document.getElementById("pg-qa-list-" + wk + "-" + si), a = document.activeElement; if (b && !(a && a.getAttribute && a.getAttribute("data-pg") === "qa" && a.getAttribute("data-s") === si)) b.hidden = true; }, 150); } });
   document.addEventListener("focusin", e => { const t = e.target; if (t.getAttribute && t.getAttribute("data-pg") === "qa"){ wkFrom(t); if (t.value.trim()) qaRender(+t.getAttribute("data-s")); } });
 }
